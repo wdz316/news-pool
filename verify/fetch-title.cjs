@@ -4,6 +4,7 @@
 // 运行：node verify/fetch-title.cjs [用例名片段]
 
 const assert = require('assert');
+const { execFile } = require('child_process');
 const dns = require('dns');
 const os = require('os');
 const zlib = require('zlib');
@@ -92,6 +93,22 @@ const cases = [
       assert.strictEqual(await within(2500, dedup.fetchTitle('http://silent.test/', 500)), null);
     } finally { dns.lookup = real; }
   })],
+
+  ['抓标题：内容异常的大网页也能很快解析完，不会卡住整个服务', () => {
+    const pages = ['<title>', '<title', '<meta ', '<meta property="og:title" ', '<meta charset ', '"headline":"', '</head '];
+    return withSite((req, res) => {
+      const unit = pages[Number(req.url.slice(1))];
+      res.end(unit.repeat(Math.floor(1000000 / unit.length)));
+    }, async (site) => {
+      // 解析是同步计算，卡住时本进程的计时器也不会响，所以放到子进程里限时
+      const code = 'require(process.argv[1]).fetchTitle(process.argv[2]).then(() => process.exit(0))';
+      const env = { ...process.env, NEWS_POOL_TEST_ALLOW_HOST: new URL(site).host };
+      await Promise.all(pages.map((unit, i) => new Promise((resolve, reject) => {
+        execFile(process.execPath, ['-e', code, require.resolve('../src/dedup'), site + '/' + i], { env, timeout: 15000 },
+          (err) => (err ? reject(new Error('没能按时解析完：' + unit)) : resolve()));
+      })));
+    });
+  }],
 
   ['抓标题：跳转地址直接写中文也能抓到，跳转后的地址仍要检查', () => {
     let hits = 0;

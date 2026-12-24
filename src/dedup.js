@@ -195,12 +195,36 @@ function decodeHtmlEntities(s) {
     .replace(/&amp;/g, '&'); // 必须最后处理，否则 &amp;lt; 会被还原两次
 }
 
+// 网页内容由对方决定，且解析是同步的（超时管不到）：先按位置切出标签再用正则，避免对整页反复回溯
+
+/** 依次取出每个 <meta ...> 标签；最后一个可能没写完（没有 >） */
+function* metaTags(html) {
+  const open = /<meta/gi;
+  for (let m; (m = open.exec(html));) {
+    const end = html.indexOf('>', m.index);
+    if (end < 0) return yield html.slice(m.index);
+    yield html.slice(m.index, end + 1);
+    open.lastIndex = end + 1;
+  }
+}
+
+/** 第一个 <title> 的内容（未还原实体） */
+function titleTagText(html) {
+  const start = html.search(/<title/i);
+  const open = start < 0 ? -1 : html.indexOf('>', start);
+  if (open < 0) return '';
+  const rest = html.slice(open + 1);
+  const end = rest.search(/<\/title>/i);
+  return end < 0 ? '' : rest.slice(0, end);
+}
+
 /** 取 <meta property/name="key" content="...">，不依赖属性顺序 */
 function metaContent(html, key) {
-  const re = new RegExp('<meta[^>]*?(?:property|name)\\s*=\\s*["\']' + key + '["\'][^>]*>', 'i');
-  const m = html.match(re);
-  if (!m) return null;
-  const c = m[0].match(/content\s*=\s*(["'])([\s\S]*?)\1/i); // 值里可能含另一种引号
+  const re = new RegExp('(?:property|name)\\s*=\\s*["\']' + key + '["\']', 'i');
+  let tag = null;
+  for (const t of metaTags(html)) if (t.endsWith('>') && re.test(t)) { tag = t; break; }
+  if (!tag) return null;
+  const c = tag.match(/content\s*=\s*(["'])([\s\S]*?)\1/i); // 值里可能含另一种引号
   return c ? decodeHtmlEntities(c[2]) : null;
 }
 
@@ -219,10 +243,19 @@ function jsonLdHeadline(html) {
   try { return decodeHtmlEntities(JSON.parse(m[1])); } catch { return null; }
 }
 
+/** <meta> 里声明的编码 */
+function metaCharset(html) {
+  for (const tag of metaTags(html)) {
+    const m = /^<meta[^>]+charset\s*=\s*["']?([\w-]+)/i.exec(tag);
+    if (m) return m;
+  }
+  return null;
+}
+
 /** 按响应头 / <meta> 声明的编码解码（不少中文站仍是 GBK），默认 UTF-8 */
 function decodeHtml(buf, contentType) {
   const declared = /charset\s*=\s*["']?([\w-]+)/i.exec(contentType || '') ||
-    /<meta[^>]+charset\s*=\s*["']?([\w-]+)/i.exec(buf.toString('latin1'));
+    metaCharset(buf.toString('latin1'));
   try {
     return new TextDecoder(declared ? declared[1] : 'utf-8').decode(buf);
   } catch {
@@ -306,10 +339,9 @@ async function fetchTitle(url, timeoutMs = 6000, maxBytes = 1024 * 1024) {
     const host = hostOf(url);
     const ogTitle = metaContent(html, 'og:title');
     const twTitle = metaContent(html, 'twitter:title');
-    const titleTag = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     const siteName = metaContent(html, 'og:site_name') || metaContent(html, 'application-name');
 
-    const raw = ogTitle || twTitle || jsonLdHeadline(html) || (titleTag && decodeHtmlEntities(titleTag[1])) || '';
+    const raw = ogTitle || twTitle || jsonLdHeadline(html) || decodeHtmlEntities(titleTagText(html));
     const cleaned = cleanTitle(raw, { siteName, host });
     return cleaned ? cleaned.slice(0, 300) : null;
   } catch {
