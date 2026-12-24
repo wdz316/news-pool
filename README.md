@@ -124,7 +124,7 @@ npm run audit
 
 ```bash
 npm install     # 首次需要：安装测试用的开发依赖（一键启动脚本不会装它）
-npm test        # 语法检查 + 冒烟 + 服务端回归 + 抓标题 + 前端回归 + 浏览器流程 + 发布脚本 + 自查，并行执行
+npm test        # 语法检查 + 冒烟 + 服务端回归 + 抓标题 + 前端回归 + 浏览器流程 + 显示 + 发布脚本 + 自查，并行执行
 ```
 
 单独跑某一部分：`node verify/browser.cjs`，后面可加用例名片段，如 `node verify/browser.cjs 重启`。
@@ -157,7 +157,7 @@ news-pool/
     safe-fetch.js 抓标题专用的网页读取：拒绝访问内网地址
     social.js    社交链接展开：X/Twitter 取回推文正文（fxtwitter → oEmbed）
   public/        前端（无构建：index.html / app.js / style.css）
-  verify/        自动化测试（run.cjs 总入口 / smoke 冒烟 / regress-* 回归 / fetch-title 抓标题 / browser 浏览器流程 / release 发布脚本）
+  verify/        自动化测试（run.cjs 总入口 / smoke 冒烟 / regress-* 回归 / fetch-title 抓标题 / browser 浏览器流程 / visual 显示 / release 发布脚本）
   design-preview/ 界面外观设计稿（静态 HTML，非应用运行时；会加载在线字体）
   data/          运行时生成：pools.json + pools/<id>/news.db（已 gitignore，勿提交）
 ```
