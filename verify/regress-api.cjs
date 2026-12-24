@@ -9,7 +9,7 @@ const http = require('http');
 const net = require('net');
 const path = require('path');
 const Database = require('better-sqlite3');
-const { POOL, sleep, waitFor, createServer, runCases } = require('./helpers.cjs');
+const { ROOT, POOL, sleep, waitFor, createServer, runCases } = require('./helpers.cjs');
 const dedup = require('../src/dedup');
 
 const withServer = (fn, env, prepare) => async () => {
@@ -225,6 +225,16 @@ const cases = [
       assert.match(srv.log, /pools\.json/);
       assert.strictEqual(fs.readFileSync(path.join(srv.dataDir, 'pools.json'), 'utf8'), broken);
     } finally { await srv.dispose(); }
+  }],
+
+  ['第三方许可清单与实际安装的运行时依赖一致', async () => {
+    const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
+    const notices = read('THIRD-PARTY-NOTICES.md');
+    const wrong = Object.entries(JSON.parse(read('package-lock.json')).packages)
+      .filter(([dir, p]) => dir && !p.dev)
+      .map(([dir, p]) => '| ' + dir.replace(/.*node_modules\//, '') + ' | ' + p.version + ' | ' + p.license + ' |')
+      .filter((row) => !notices.includes(row));
+    assert.deepStrictEqual(wrong, []);
   }],
 
   ['端口被占用时给出看得懂的提示', withServer(async (srv) => {

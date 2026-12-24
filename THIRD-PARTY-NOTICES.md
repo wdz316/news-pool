@@ -14,7 +14,7 @@
 |---|---|---|---|
 | `bcryptjs` | 2.4.3 | MIT | 密码哈希（不落明文） |
 | `better-sqlite3` | 11.10.0 | MIT | 本地 SQLite 数据库 |
-| `ws` | 8.22.0 | MIT | WebSocket 实时同步 |
+| `ws` | 8.23.4 | MIT | WebSocket 实时同步 |
 
 另有 1 个**仅开发时**使用的依赖：`playwright-core` 1.66.1（Apache-2.0），用于自动化浏览器测试；
 一键启动脚本不会安装它，程序运行也不需要它。
@@ -52,7 +52,7 @@
 | rc | 1.2.8 | (BSD-2-Clause OR MIT OR Apache-2.0) |
 | readable-stream | 3.6.2 | MIT |
 | safe-buffer | 5.2.1 | MIT |
-| semver | 7.8.5 | ISC |
+| semver | 7.8.6 | ISC |
 | simple-concat | 1.0.1 | MIT |
 | simple-get | 4.0.1 | MIT |
 | string_decoder | 1.3.0 | MIT |
@@ -62,7 +62,7 @@
 | tunnel-agent | 0.6.0 | Apache-2.0 |
 | util-deprecate | 1.0.2 | MIT |
 | wrappy | 1.0.2 | ISC |
-| ws | 8.22.0 | MIT |
+| ws | 8.23.4 | MIT |
 
 ## 三、许可证汇总
 
