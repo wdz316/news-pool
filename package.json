@@ -13,7 +13,7 @@
   },
   "scripts": {
     "start": "node src/server.js",
-    "test": "node verify/smoke.cjs",
+    "test": "node verify/run.cjs",
     "smoke": "node verify/smoke.cjs",
     "audit": "node scripts/audit.cjs",
     "manual": "node scripts/manual.cjs",
@@ -23,5 +23,8 @@
     "bcryptjs": "^2.4.3",
     "better-sqlite3": "^11.10.0",
     "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
   }
 }

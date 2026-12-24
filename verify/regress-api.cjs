@@ -1,0 +1,217 @@
+'use strict';
+
+// 服务端回归测试：每条对应一个曾经真实存在的问题。
+// 运行：node verify/regress-api.cjs [用例名片段]
+
+const assert = require('assert');
+const fs = require('fs');
+const http = require('http');
+const net = require('net');
+const path = require('path');
+const { POOL, sleep, waitFor, createServer, runCases } = require('./helpers.cjs');
+const dedup = require('../src/dedup');
+
+const withServer = (fn, env, prepare) => async () => {
+  const srv = await createServer(env, prepare);
+  try { await srv.start(); await fn(srv); } finally { await srv.dispose(); }
+};
+
+/** 发送原始字节并返回完整响应文本 */
+function raw(port, chunks) {
+  return new Promise((resolve, reject) => {
+    let out = '';
+    const s = net.connect(port, '127.0.0.1', async () => {
+      for (const c of chunks) { s.write(c); await sleep(60); }
+    });
+    s.setTimeout(5000, () => { s.destroy(); reject(new Error('服务没有响应')); });
+    s.on('data', (d) => { out += d; });
+    s.on('close', () => resolve(out));
+    s.on('error', reject);
+  });
+}
+
+/** 本地假网站，代替外网 */
+async function withSite(handler, fn) {
+  const site = http.createServer(handler);
+  await new Promise((r) => site.listen(0, '127.0.0.1', r));
+  try { await fn('http://127.0.0.1:' + site.address().port); } finally { site.closeAllConnections(); site.close(); }
+}
+
+const cases = [
+  ['异常路径不会让服务退出', withServer(async (srv) => {
+    await raw(srv.port, ['GET /%00 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n']).catch(() => {});
+    assert.strictEqual((await fetch(srv.base + '/')).status, 200);
+    assert.strictEqual(srv.child.exitCode, null);
+  })],
+
+  ['不存在的池一律 404，且不在磁盘上建目录', withServer(async (srv) => {
+    for (const id of ['nope', '__proto__', 'constructor', 'toString']) {
+      const r = await fetch(srv.base + '/api/pool/' + id + '/config');
+      assert.strictEqual(r.status, 404, id);
+    }
+    assert.deepStrictEqual(fs.readdirSync(path.join(srv.dataDir, 'pools')), ['demo']);
+  })],
+
+  ['中文请求体被拆成多个网络包时不乱码', withServer(async (srv) => {
+    const { token } = await srv.login('alice');
+    const body = Buffer.from(JSON.stringify({ title: '新闻标题' }));
+    const cut = body.indexOf(Buffer.from('闻')) + 1; // 切在汉字中间
+    await raw(srv.port, [
+      'POST ' + POOL + '/items HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer ' + token +
+        '\r\nContent-Type: application/json\r\nContent-Length: ' + body.length + '\r\n\r\n',
+      body.subarray(0, cut), body.subarray(cut)
+    ]);
+    assert.strictEqual((await srv.req('/items', { token })).data.items[0].title, '新闻标题');
+  })],
+
+  ['请求体不是对象时按空内容处理，不报 500', withServer(async (srv) => {
+    for (const body of [null, 'text', 5]) {
+      assert.strictEqual((await srv.req('/login', { method: 'POST', body })).status, 401);
+    }
+    const { token } = await srv.login('alice');
+    const { item } = await srv.add(token, { title: '条目' });
+    assert.strictEqual((await srv.req('/items/' + item.id, { method: 'PATCH', token, body: 'title' })).status, 400);
+    assert.strictEqual((await srv.req('/items/' + item.id, { method: 'PATCH', token, body: { note: { a: 1 } } })).status, 400);
+  })],
+
+  ['请求体过大时明确拒绝', withServer(async (srv) => {
+    const { token } = await srv.login('alice');
+    const r = await srv.req('/items', { method: 'POST', token, body: { title: 'x'.repeat(1_100_000) } });
+    assert.strictEqual(r.status, 413);
+    assert(r.data.error);
+    assert.strictEqual((await srv.req('/items', { token })).data.items.length, 0);
+  })],
+
+  ['删除成员后立刻断开其实时连接', withServer(async (srv) => {
+    const [alice, bob] = await Promise.all([srv.login('alice'), srv.login('bob')]);
+    const ws = await srv.ws(bob.token);
+    await srv.req('/unlock', { method: 'POST', token: alice.token, body: { password: 'admin888' } });
+    await srv.req('/members/' + bob.user.id, { method: 'DELETE', token: alice.token });
+    await srv.add(alice.token, { title: '删除成员之后的内部消息' });
+    await waitFor(() => ws.readyState === 3, '连接被关闭', 3000);
+    assert(!ws.events.some((e) => e.type === 'item_added'), '被删除的成员仍收到新条目');
+  })],
+
+  ['退出登录后该会话的实时连接也断开，其他会话不受影响', withServer(async (srv) => {
+    const [one, two] = await Promise.all([srv.login('alice'), srv.login('alice')]);
+    const [w1, w2] = await Promise.all([srv.ws(one.token), srv.ws(two.token)]);
+    await srv.req('/logout', { method: 'POST', token: one.token });
+    await waitFor(() => w1.readyState === 3, '连接被关闭', 3000);
+    assert.strictEqual(w2.readyState, 1);
+    w2.close();
+  })],
+
+  ['抓标题期间成员被删除，不再写入条目', (() => withSite((req, res) => {
+    setTimeout(() => res.end('<title>慢网站的新闻标题</title>'), 900);
+  }, (site) => withServer(async (srv) => {
+    const [alice, bob] = await Promise.all([srv.login('alice'), srv.login('bob')]);
+    await srv.req('/unlock', { method: 'POST', token: alice.token, body: { password: 'admin888' } });
+    const adding = srv.req('/items', { method: 'POST', token: bob.token, body: { url: site + '/a' } });
+    await sleep(200);
+    await srv.req('/members/' + bob.user.id, { method: 'DELETE', token: alice.token });
+    assert.strictEqual((await adding).status, 401);
+    assert.strictEqual((await srv.req('/items', { token: alice.token })).data.items.length, 0);
+  }, { NEWS_POOL_DISABLE_FETCH: '' })()))],
+
+  ['核查期间条目被删除：返回 404，不广播空条目；期间改的标题不被覆盖', (() => withSite((req, res) => {
+    setTimeout(() => res.end('<title>网站抓回来的标题</title>'), 900);
+  }, (site) => withServer(async (srv) => {
+    const { token } = await srv.login('alice');
+    const mk = (n) => srv.add(token, { title: site + '/' + n, url: site + '/' + n });
+    const [gone, edited] = [(await mk('gone')).item, (await mk('edited')).item];
+    const ws = await srv.ws(token);
+    const v1 = srv.req('/items/' + gone.id + '/verify', { method: 'POST', token });
+    const v2 = srv.req('/items/' + edited.id + '/verify', { method: 'POST', token });
+    await sleep(200);
+    await srv.req('/items/' + gone.id, { method: 'DELETE', token });
+    await srv.req('/items/' + edited.id, { method: 'PATCH', token, body: { title: '人工改好的标题' } });
+    const [r1, r2] = await Promise.all([v1, v2]);
+    assert.strictEqual(r1.status, 404);
+    assert.strictEqual(r2.data.item.title, '人工改好的标题');
+    assert(!ws.events.some((e) => e.type === 'item_updated' && !e.item), '广播了空条目');
+    ws.close();
+  }, { NEWS_POOL_DISABLE_FETCH: '' })()))],
+
+  ['抓标题：GBK 网页不乱码，英文撇号不截断，JSON-LD 转义还原', () => withSite((req, res) => {
+    const gbk = Buffer.from([0xd0, 0xc2, 0xce, 0xc5, 0xb1, 0xea, 0xcc, 0xe2]); // “新闻标题”
+    if (req.url === '/header') { res.setHeader('content-type', 'text/html; charset=gbk'); return res.end(Buffer.concat([Buffer.from('<title>'), gbk, Buffer.from('</title>')])); }
+    if (req.url === '/meta') return res.end(Buffer.concat([Buffer.from('<meta charset="gb2312"><title>'), gbk, Buffer.from('</title></head>')]));
+    if (req.url === '/quote') return res.end('<meta property="og:title" content="Mayor\'s plan for the city">');
+    if (req.url === '/ld') return res.end('<script>{"headline":"\\u65b0\\u95fb \\"\\u6807\\u9898\\""}</script>');
+    res.end('<title>A &amp;lt; B 比较说明</title>');
+  }, async (site) => {
+    assert.strictEqual(await dedup.fetchTitle(site + '/header'), '新闻标题');
+    assert.strictEqual(await dedup.fetchTitle(site + '/meta'), '新闻标题');
+    assert.strictEqual(await dedup.fetchTitle(site + '/quote'), "Mayor's plan for the city");
+    assert.strictEqual(await dedup.fetchTitle(site + '/ld'), '新闻 "标题"');
+    assert.strictEqual(await dedup.fetchTitle(site + '/entity'), 'A &lt; B 比较说明');
+  })],
+
+  ['去重：同一网站的不同链接（没抓到标题）不误报；同链接仍报', withServer(async (srv) => {
+    const { token } = await srv.login('alice');
+    const base = 'https://news.example.com/rain/a/20240101A0';
+    await srv.add(token, { url: base + '1234' });
+    assert.deepStrictEqual((await srv.add(token, { url: base + '1299' })).duplicates, []);
+    assert.strictEqual((await srv.add(token, { url: base + '1234?utm_source=x' })).duplicates[0].reason, 'url');
+  })],
+
+  ['没写 https:// 的网址补全后保存', withServer(async (srv) => {
+    const { token } = await srv.login('alice');
+    const { item } = await srv.add(token, { url: 'www.example.com/a-long-enough-story' });
+    assert.strictEqual(item.url, 'https://www.example.com/a-long-enough-story');
+    assert.strictEqual(item.source, 'example.com');
+  })],
+
+  ['强制结束进程后重启：条目、状态、成员、会话、名称都还在', withServer(async (srv) => {
+    const [alice, bob] = await Promise.all([srv.login('alice'), srv.login('bob')]);
+    const { item } = await srv.add(alice.token, { title: '持久化条目', note: '备注', planned_date: '2030-05-06' });
+    await srv.req('/items/' + item.id, { method: 'PATCH', token: bob.token, body: { status: 'done', flagged: true } });
+    await srv.req('/unlock', { method: 'POST', token: alice.token, body: { password: 'admin888' } });
+    await srv.req('/name', { method: 'POST', token: alice.token, body: { name: '副标题', brand: '大标题' } });
+    await srv.req('/members', { method: 'POST', token: alice.token, body: { username: 'dave', password: 'pw' } });
+    const before = (await srv.req('/items', { token: bob.token })).data;
+    await srv.stop();
+    await srv.start();
+    assert.deepStrictEqual((await srv.req('/items', { token: bob.token })).data, before);
+    assert.strictEqual(before.items[0].done_by_name, '成员B');
+    const cfg = (await srv.req('/config')).data;
+    assert.deepStrictEqual([cfg.brand, cfg.pool.name], ['大标题', '副标题']);
+    await srv.login('dave', 'pw');
+  })],
+
+  ['池配置损坏时停止启动并提示，不覆盖成默认密码', async () => {
+    const broken = '{"demo": {"name": "我的池", "admin_pass';
+    const srv = await createServer({}, (dir) => fs.writeFileSync(path.join(dir, 'pools.json'), broken));
+    try {
+      const child = srv.spawn();
+      const code = await Promise.race([child.exited, sleep(6000).then(() => 'running')]);
+      assert.strictEqual(code, 1);
+      assert.match(srv.log, /pools\.json/);
+      assert.strictEqual(fs.readFileSync(path.join(srv.dataDir, 'pools.json'), 'utf8'), broken);
+    } finally { await srv.dispose(); }
+  }],
+
+  ['端口被占用时给出看得懂的提示', withServer(async (srv) => {
+    const second = await createServer({ PORT: String(srv.port) });
+    try {
+      assert.strictEqual(await second.spawn().exited, 1);
+      assert.match(second.log, new RegExp('端口 ' + srv.port + ' 已被占用'));
+      assert.doesNotMatch(second.log, /at Server/);
+    } finally { await second.dispose(); }
+  })],
+
+  ['失去响应的连接会被清理，在线人数恢复', withServer(async (srv) => {
+    const [alice, bob] = await Promise.all([srv.login('alice'), srv.login('bob')]);
+    const w1 = await srv.ws(alice.token);
+    const w2 = await srv.ws(bob.token);
+    w2._socket.pause(); // 模拟断网：连接还在，但对方再也不回应
+    await waitFor(() => {
+      const p = w1.events.filter((e) => e.type === 'presence').pop();
+      return p && p.online.length === 1;
+    }, '在线人数变回 1', 5000);
+    assert.strictEqual(w1.readyState, 1);
+    w1.close(); w2.terminate();
+  }, { NEWS_POOL_WS_HEARTBEAT: '500' })]
+];
+
+runCases('服务端回归', cases, 4).then((failed) => process.exit(failed ? 1 : 0));

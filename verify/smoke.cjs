@@ -10,9 +10,10 @@ const fs = require('fs');
 const os = require('os');
 const WebSocket = require('ws');
 const dedup = require('../src/dedup');
+const { freePort } = require('./helpers.cjs');
 
-const PORT = 3999;
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT;
+let BASE;
 const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'newspool-test-'));
 
 // 搜索桩：让核查功能在测试中不依赖外网
@@ -59,6 +60,8 @@ async function waitFor(fn, timeoutMs, label) {
 }
 
 async function main() {
+  PORT = await freePort(); // 用空闲端口，可与其他测试并行
+  BASE = `http://127.0.0.1:${PORT}`;
   const server = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'server.js')], {
     env: {
       ...process.env,
