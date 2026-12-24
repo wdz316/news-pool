@@ -494,6 +494,9 @@ async function main() {
     check(readRoot('LICENSE').includes('MIT'), 'LICENSE 为 MIT');
     const readmeFinal = readRoot('README.md');
     check(readmeFinal.includes('免责声明'), 'README 含免责声明');
+    const themeCount = (js.slice(js.indexOf('const THEMES'), js.indexOf('];', js.indexOf('const THEMES'))).match(/key: '/g) || []).length;
+    const claimed = [...readmeFinal.matchAll(/(\d+) 套/g)].map((x) => Number(x[1]));
+    check(claimed.length > 0 && claimed.every((n) => n === themeCount), 'README 写的外观数量与实际一致 (' + themeCount + ' 套)');
     check(readmeFinal.includes('THIRD-PARTY-NOTICES.md'), 'README 链到第三方许可清单');
 
     ws.close();
