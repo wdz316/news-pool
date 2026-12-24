@@ -298,7 +298,7 @@ async function fetchTitle(url, timeoutMs = 6000, maxBytes = 1024 * 1024) {
         'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8'
       },
       // 标题都在 <head> 里，读到这里就够了
-      enough: (buf) => buf.length >= maxBytes || buf.includes('</head>')
+      enough: (buf) => buf.length >= maxBytes || /<\/head\s*>/i.test(buf.toString('latin1'))
     });
     if (!page) return null;
     const html = decodeHtml(page.body, page.contentType);

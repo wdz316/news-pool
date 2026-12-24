@@ -174,7 +174,7 @@ async function api(path, method = 'GET', body) {
   if (res.status === 401 && path === '/unlock' && state.user) {
     await api('/me'); // 可能只是管理密码输错；登录真的失效时这里会退出并抛错
   } else if (res.status === 401 && state.user && token === state.token) {
-    doLogout();
+    leaveApp();
     throw httpError('登录已失效，请重新登录', 401);
   }
   if (!res.ok) throw httpError((data && data.error) || ('请求失败（' + res.status + '）'), res.status);
@@ -239,11 +239,17 @@ function enterApp() {
   refresh();
 }
 
-function doLogout() {
+/** 主动退出：通知服务器作废这次登录，再回到登录页 */
+function logout() {
   fetch('/api/pool/' + POOL + '/logout', {
     method: 'POST',
-    headers: state.token ? { authorization: 'Bearer ' + state.token } : {}
+    headers: { authorization: 'Bearer ' + state.token }
   }).catch(() => {});
+  leaveApp();
+}
+
+/** 清掉本地登录状态并回到登录页；登录已失效时直接用这个，不必再请求服务器 */
+function leaveApp() {
   state.token = null;
   state.user = null;
   state.items = [];
@@ -1142,7 +1148,7 @@ function renderVerify(it) {
 
   const summary = results.length
     ? '其他来源 ' + results.length + ' 条' + (v.engine ? ' · ' + v.engine : '')
-    : '未找到其他来源' + (v.error ? '（' + v.error + '）' : '');
+    : v.error || '未找到其他来源';
 
   const head = document.createElement('button');
   head.type = 'button';
@@ -1156,7 +1162,8 @@ function renderVerify(it) {
     for (const r of results) {
       const a = document.createElement('a');
       a.className = 'verify-row';
-      a.href = r.url;
+      const href = webUrl(r.url);
+      if (href) a.href = href;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
 
@@ -1558,7 +1565,7 @@ function init() {
     }
   });
 
-  $('btn-logout').addEventListener('click', doLogout);
+  $('btn-logout').addEventListener('click', logout);
   $('btn-add').addEventListener('click', addItem);
   $('add-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addItem(); } });
   $('add-title').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addItem(); } });
@@ -1622,7 +1629,7 @@ function init() {
       .then((d) => { applyMe(d); enterApp(); })
       .catch((e) => {
         // 只有登录真的失效才退出；服务临时出错时保留登录，进去后会自动重连
-        if (e.status !== 401 && state.user) { setUser(state.user); enterApp(); } else if (state.token) doLogout();
+        if (e.status !== 401 && state.user) { setUser(state.user); enterApp(); } else if (state.token) leaveApp();
       });
   }
 }

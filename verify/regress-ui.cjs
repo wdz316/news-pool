@@ -63,6 +63,48 @@ const cases = [
     assert.strictEqual(await b.evaluate(() => localStorage.getItem('np_token')), null);
   })],
 
+  ['登录失效被踢出时不再请求退出；主动退出仍会请求一次', withApp(async (app) => {
+    app.allow.push(/401|WebSocket connection/);
+    const [alice, dave] = [await app.srv.login('alice'), await app.login('bob')];
+    const logouts = [];
+    dave.on('request', (r) => { if (r.url().endsWith('/logout')) logouts.push(r.url()); });
+    const { user } = await app.srv.login('bob');
+    await app.srv.req('/unlock', { method: 'POST', token: alice.token, body: { password: 'admin888' } });
+    await app.srv.req('/members/' + user.id, { method: 'DELETE', token: alice.token });
+    await dave.locator('#login-view').waitFor();
+    await sleep(300);
+    assert.strictEqual(logouts.length, 0);
+    // 重新打开页面时发现旧登录已失效，也一样
+    await dave.evaluate((t) => localStorage.setItem('np_token', t), 'expired-token');
+    await dave.reload();
+    await waitFor(async () => (await dave.evaluate(() => localStorage.getItem('np_token'))) === null, '清掉失效的登录');
+    await sleep(300);
+    assert.strictEqual(logouts.length, 0);
+    await signIn(dave, 'carol');
+    await dave.click('#btn-logout');
+    await dave.locator('#login-view').waitFor();
+    await waitFor(() => logouts.length === 1, '主动退出会通知服务器');
+  })],
+
+  ['核查结果：只有网页链接可点；没有结果时说明不重复', withApp(async (app) => {
+    const { token } = await app.srv.login('alice');
+    const { item } = await app.srv.add(token, { title: '需要核查的一条消息' });
+    await app.srv.req('/items/' + item.id + '/verify', { method: 'POST', token });
+    const p = await app.login('alice');
+    await p.locator('.verify-head', { hasText: '其他来源 2 条' }).click();
+    const links = p.locator('.verify-row');
+    assert.strictEqual(await links.nth(0).getAttribute('href'), null);
+    assert.strictEqual(await links.nth(1).getAttribute('href'), 'https://news-b.example/story');
+    await p.evaluate(() => {
+      state.items[0].verify = { results: [], error: '未找到其他来源或搜索引擎暂不可用' };
+      render();
+    });
+    assert.match(await p.locator('.verify-head').innerText(), /🔍 未找到其他来源或搜索引擎暂不可用$/);
+  }, { NEWS_POOL_SEARCH_STUB: JSON.stringify([
+    { title: '地址不是网页', url: 'javascript:void(0)', source: '', snippet: '' },
+    { title: '正常来源', url: 'https://news-b.example/story', source: 'news-b.example', snippet: '' }
+  ]) })],
+
   ['连接失去响应时能发现并重连', withApp(async (app) => {
     const p = await app.open();
     let dead = false;

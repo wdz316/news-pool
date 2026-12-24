@@ -49,6 +49,12 @@ const cases = [
     assert(Date.now() - started < 3000);
   }))],
 
+  ['抓标题：结束标签大写时也读到就停，不等整页传完', () => withSite((req, res) => {
+    res.write('<HTML><HEAD><TITLE>大写标签的标题</TITLE></HEAD><BODY>'); // 之后一直不结束
+  }, (site) => allowing(site, async () => {
+    assert.strictEqual(await dedup.fetchTitle(site + '/', 1500), '大写标签的标题');
+  }))],
+
   ['域名解析：连接的就是检查过的地址，解析结果变化或混入内网地址都连不进内网', () => {
     let hits = 0;
     return withSite((req, res) => { hits++; res.end('<title>内网页面的标题</title>'); }, async (site) => {
