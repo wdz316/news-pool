@@ -77,21 +77,33 @@ function ensureDirs() {
   fs.mkdirSync(POOLS_DIR, { recursive: true });
 }
 
+/** 只有文件不存在才算「首次使用」；读不了或内容损坏必须报错，否则会被默认配置覆盖 */
 function readRegistry() {
+  let text;
   try {
-    return JSON.parse(fs.readFileSync(REGISTRY_PATH, 'utf8'));
-  } catch {
-    return {};
+    text = fs.readFileSync(REGISTRY_PATH, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return {};
+    throw e;
+  }
+  try {
+    return JSON.parse(text.replace(/^\uFEFF/, '')); // 记事本另存可能带 BOM
+  } catch (e) {
+    throw new Error('池配置文件已损坏：' + REGISTRY_PATH + '（' + e.message + '）。请从备份恢复该文件后再启动。');
   }
 }
 
 function writeRegistry(reg) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(REGISTRY_PATH, JSON.stringify(reg, null, 2), 'utf8');
+  // 先写临时文件再替换，避免写到一半被关掉窗口而损坏
+  const tmp = REGISTRY_PATH + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(reg, null, 2), 'utf8');
+  fs.renameSync(tmp, REGISTRY_PATH);
 }
 
 function getPool(poolId) {
-  return readRegistry()[poolId] || null;
+  const reg = readRegistry();
+  return Object.hasOwn(reg, poolId) ? reg[poolId] : null;
 }
 
 function listPools() {

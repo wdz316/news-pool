@@ -53,21 +53,27 @@ function respond(res, status, obj) {
   res.end(body);
 }
 
+const MAX_BODY_CHARS = 1_000_000;
+
+/** 读取 JSON 请求体；内容不是对象时按空对象处理，过大时抛出 413 */
 function readJson(req) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let data = '';
     let tooBig = false;
+    req.setEncoding('utf8'); // 汉字可能被拆在两个网络包里，不能逐包转字符串
     req.on('data', (chunk) => {
+      if (tooBig) return;
       data += chunk;
-      if (data.length > 1_000_000) {
+      if (data.length > MAX_BODY_CHARS) {
         tooBig = true;
-        req.destroy();
+        data = '';
       }
     });
     req.on('end', () => {
-      if (tooBig) return resolve({});
+      if (tooBig) return reject(Object.assign(new Error('提交的内容过长'), { status: 413 }));
       try {
-        resolve(data ? JSON.parse(data) : {});
+        const body = JSON.parse(data);
+        resolve(body && typeof body === 'object' ? body : {});
       } catch {
         resolve({});
       }
@@ -366,7 +372,10 @@ async function handleApi(req, res, pathname) {
         fields.title = String(body.title || '');
         fields.title_norm = dedup.normalizeTitle(fields.title);
       }
-      if ('note' in body) fields.note = body.note;
+      if ('note' in body) {
+        if (body.note !== null && typeof body.note !== 'string') return respond(res, 400, { error: '备注格式不正确' });
+        fields.note = body.note;
+      }
       if ('planned_date' in body && body.planned_date) fields.planned_date = String(body.planned_date);
       if ('status' in body) {
         const s = String(body.status);
@@ -461,9 +470,9 @@ async function handleApi(req, res, pathname) {
 // ---------------- 静态资源 ----------------
 
 function serveStatic(req, res, pathname) {
-  let rel = pathname === '/' ? '/index.html' : pathname;
-  let filePath = path.normalize(path.join(PUBLIC_DIR, rel));
-  if (!filePath.startsWith(PUBLIC_DIR)) {
+  const rel = pathname === '/' ? '/index.html' : pathname;
+  const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
+  if (!filePath.startsWith(PUBLIC_DIR + path.sep) || filePath.includes('\0')) {
     res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
     return res.end('forbidden');
   }
@@ -506,8 +515,9 @@ const server = http.createServer((req, res) => {
   })();
 
   if (pathname.startsWith('/api/')) {
-    Promise.resolve(handleApi(req, res, pathname)).catch(() => {
-      if (!res.headersSent) respond(res, 500, { error: '服务器内部错误' });
+    Promise.resolve(handleApi(req, res, pathname)).catch((err) => {
+      if (!err.status) console.error('[api]', req.method, pathname, err);
+      if (!res.headersSent) respond(res, err.status || 500, { error: err.status ? err.message : '服务器内部错误' });
     });
     return;
   }
@@ -570,8 +580,20 @@ function seedIfNeeded() {
 }
 
 function start() {
-  dbm.ensureDirs();
-  seedIfNeeded();
+  try {
+    dbm.ensureDirs();
+    seedIfNeeded();
+  } catch (e) {
+    console.error('\n[启动失败] ' + e.message + '\n');
+    process.exit(1);
+  }
+
+  server.on('error', (e) => {
+    console.error('\n[启动失败] ' + (e.code === 'EADDRINUSE'
+      ? '端口 ' + PORT + ' 已被占用：可能已经启动过一次了，请先关掉之前的窗口，或换一个端口（环境变量 PORT）。'
+      : e.message) + '\n');
+    process.exit(1);
+  });
 
   server.listen(PORT, HOST, () => {
     console.log('');
