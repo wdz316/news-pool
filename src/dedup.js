@@ -5,6 +5,8 @@
 //           抓不到或抓到的是站点名时，用 URL 路径 slug 兜底。
 // 契约见 CONTRACT v1。
 
+const { readPage } = require('./safe-fetch');
+
 const TRACKING_PARAMS = new Set([
   'fbclid', 'gclid', 'dclid', 'msclkid', 'yclid', 'igshid',
   'ref', 'ref_src', 'spm', 'scm', 'mc_cid', 'mc_eid', '_ga',
@@ -285,30 +287,21 @@ function titleFromUrl(url) {
   return null;
 }
 
-/** 抓取网页标题；失败返回 null，绝不抛错 */
+/** 抓取网页标题；失败（含内网地址被拦）返回 null，绝不抛错 */
 async function fetchTitle(url, timeoutMs = 6000, maxBytes = 1024 * 1024) {
-  if (!url || !/^https?:\/\//i.test(url)) return null;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
-      redirect: 'follow',
-      signal: controller.signal,
+    const page = await readPage(url, {
+      timeoutMs,
       headers: {
         'user-agent': USER_AGENT,
         'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8'
-      }
+      },
+      // 标题都在 <head> 里，读到这里就够了
+      enough: (buf) => buf.length >= maxBytes || buf.includes('</head>')
     });
-    if (!res.ok || !res.body) return null;
-
-    let buf = Buffer.alloc(0);
-    // 标题都在 <head> 里，读到这里就够了；提前退出循环会自动取消剩余下载
-    for await (const chunk of res.body) {
-      buf = Buffer.concat([buf, chunk]);
-      if (buf.length >= maxBytes || buf.includes('</head>')) break;
-    }
-    const html = decodeHtml(buf, res.headers.get('content-type'));
+    if (!page) return null;
+    const html = decodeHtml(page.body, page.contentType);
 
     const host = hostOf(url);
     const ogTitle = metaContent(html, 'og:title');
@@ -321,8 +314,6 @@ async function fetchTitle(url, timeoutMs = 6000, maxBytes = 1024 * 1024) {
     return cleaned ? cleaned.slice(0, 300) : null;
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }
 

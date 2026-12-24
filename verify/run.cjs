@@ -1,6 +1,6 @@
 'use strict';
 
-// 收尾总检查，一条命令跑完：语法 → 冒烟 / 服务端回归 / 前端回归 / 浏览器流程 / 发布脚本 / 无后门自查（并行）。
+// 收尾总检查，一条命令跑完：语法 → 冒烟 / 服务端回归 / 抓标题 / 前端回归 / 浏览器流程 / 发布脚本 / 无后门自查（并行）。
 // 任何一项失败都以非 0 退出。运行：npm test
 
 const { spawn, spawnSync } = require('child_process');
@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const SUITES = ['verify/smoke.cjs', 'verify/regress-api.cjs', 'verify/regress-ui.cjs', 'verify/browser.cjs', 'verify/release.cjs', 'scripts/audit.cjs'];
+const SUITES = ['verify/smoke.cjs', 'verify/regress-api.cjs', 'verify/fetch-title.cjs', 'verify/regress-ui.cjs', 'verify/browser.cjs', 'verify/release.cjs', 'scripts/audit.cjs'];
 
 let bad = 0;
 for (const dir of ['src', 'public', 'scripts', 'verify']) {

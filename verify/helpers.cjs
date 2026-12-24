@@ -5,6 +5,7 @@
 
 const { spawn } = require('child_process');
 const fs = require('fs');
+const http = require('http');
 const net = require('net');
 const os = require('os');
 const path = require('path');
@@ -121,6 +122,14 @@ async function createServer(env = {}, prepare) {
   return srv;
 }
 
+/** 本地假网站，代替外网 */
+async function withSite(handler, fn, host = '127.0.0.1') {
+  const site = http.createServer(handler);
+  const port = await freePort();
+  await new Promise((r) => site.listen(port, host, r));
+  try { await fn('http://127.0.0.1:' + port); } finally { site.closeAllConnections(); site.close(); }
+}
+
 /** 限流并行跑用例；任何一个失败都会以非 0 退出，不重试、不跳过 */
 async function runCases(suite, cases, limit = 5) {
   const only = process.argv[2];
@@ -147,4 +156,4 @@ async function runCases(suite, cases, limit = 5) {
   return failed;
 }
 
-module.exports = { ROOT, POOL, sleep, waitFor, freePort, createServer, runCases };
+module.exports = { ROOT, POOL, sleep, waitFor, freePort, createServer, withSite, runCases };

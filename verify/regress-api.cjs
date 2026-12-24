@@ -5,12 +5,10 @@
 
 const assert = require('assert');
 const fs = require('fs');
-const http = require('http');
 const net = require('net');
 const path = require('path');
 const Database = require('better-sqlite3');
-const { ROOT, POOL, sleep, waitFor, createServer, runCases } = require('./helpers.cjs');
-const dedup = require('../src/dedup');
+const { ROOT, POOL, sleep, waitFor, createServer, withSite, runCases } = require('./helpers.cjs');
 
 const withServer = (fn, env, prepare) => async () => {
   const srv = await createServer(env, prepare);
@@ -31,12 +29,8 @@ function raw(port, chunks) {
   });
 }
 
-/** 本地假网站，代替外网 */
-async function withSite(handler, fn) {
-  const site = http.createServer(handler);
-  await new Promise((r) => site.listen(0, '127.0.0.1', r));
-  try { await fn('http://127.0.0.1:' + site.address().port); } finally { site.closeAllConnections(); site.close(); }
-}
+/** 允许抓标题，并只放行这一个本地假网站（服务默认拦截所有内网地址） */
+const fetchFrom = (site) => ({ NEWS_POOL_DISABLE_FETCH: '', NEWS_POOL_TEST_ALLOW_HOST: new URL(site).host });
 
 const cases = [
   ['异常路径不会让服务退出', withServer(async (srv) => {
@@ -112,7 +106,7 @@ const cases = [
     await srv.req('/members/' + bob.user.id, { method: 'DELETE', token: alice.token });
     assert.strictEqual((await adding).status, 401);
     assert.strictEqual((await srv.req('/items', { token: alice.token })).data.items.length, 0);
-  }, { NEWS_POOL_DISABLE_FETCH: '' })())],
+  }, fetchFrom(site))())],
 
   ['核查期间条目被删除：返回 404，不广播空条目；期间改的标题不被覆盖', () => withSite((req, res) => {
     setTimeout(() => res.end('<title>网站抓回来的标题</title>'), 900);
@@ -131,22 +125,39 @@ const cases = [
     assert.strictEqual(r2.data.item.title, '人工改好的标题');
     assert(!ws.events.some((e) => e.type === 'item_updated' && !e.item), '广播了空条目');
     ws.close();
-  }, { NEWS_POOL_DISABLE_FETCH: '' })())],
+  }, fetchFrom(site))())],
 
-  ['抓标题：GBK 网页不乱码，英文撇号不截断，JSON-LD 转义还原', () => withSite((req, res) => {
-    const gbk = Buffer.from([0xd0, 0xc2, 0xce, 0xc5, 0xb1, 0xea, 0xcc, 0xe2]); // “新闻标题”
-    if (req.url === '/header') { res.setHeader('content-type', 'text/html; charset=gbk'); return res.end(Buffer.concat([Buffer.from('<title>'), gbk, Buffer.from('</title>')])); }
-    if (req.url === '/meta') return res.end(Buffer.concat([Buffer.from('<meta charset="gb2312"><title>'), gbk, Buffer.from('</title></head>')]));
-    if (req.url === '/quote') return res.end('<meta property="og:title" content="Mayor\'s plan for the city">');
-    if (req.url === '/ld') return res.end('<script>{"headline":"\\u65b0\\u95fb \\"\\u6807\\u9898\\""}</script>');
-    res.end('<title>A &amp;lt; B 比较说明</title>');
-  }, async (site) => {
-    assert.strictEqual(await dedup.fetchTitle(site + '/header'), '新闻标题');
-    assert.strictEqual(await dedup.fetchTitle(site + '/meta'), '新闻标题');
-    assert.strictEqual(await dedup.fetchTitle(site + '/quote'), "Mayor's plan for the city");
-    assert.strictEqual(await dedup.fetchTitle(site + '/ld'), '新闻 "标题"');
-    assert.strictEqual(await dedup.fetchTitle(site + '/entity'), 'A &lt; B 比较说明');
-  })],
+  ['默认不抓内网地址：条目照常添加，内网服务收不到任何请求', () => {
+    let hits = 0;
+    return withSite((req, res) => { hits++; res.end('<title>内网页面的标题</title>'); }, (site) => withServer(async (srv) => {
+      const { token } = await srv.login('alice');
+      const { port } = new URL(site);
+      const hosts = ['127.0.0.1', 'localhost', '127.1', '2130706433', '0x7f000001', '0.0.0.0', '[::1]', '[::ffff:127.0.0.1]', '[::ffff:7f00:1]'];
+      for (const host of hosts) {
+        const url = 'http://' + host + ':' + port + '/x';
+        const r = await srv.req('/items', { method: 'POST', token, body: { url } });
+        assert.strictEqual(r.status, 201, host);
+        assert.strictEqual(r.data.item.title, url);
+        // 核查时会重新取标题，也不能绕过
+        await srv.req('/items/' + r.data.item.id + '/verify', { method: 'POST', token });
+      }
+      assert.strictEqual((await srv.req('/items', { token })).data.items.length, hosts.length);
+      assert.strictEqual(hits, 0);
+    }, { NEWS_POOL_DISABLE_FETCH: '' })(), '::');
+  }],
+
+  ['跳转到内网地址时拦住', () => {
+    let hits = 0;
+    return withSite((req, res) => { hits++; res.end('<title>内网页面的标题</title>'); }, (inner) => withSite((req, res) => {
+      const { port } = new URL(inner);
+      res.writeHead(302, { location: (req.url === '/name' ? 'http://localhost:' : 'http://127.0.0.1:') + port + '/x' });
+      res.end();
+    }, (site) => withServer(async (srv) => {
+      const { token } = await srv.login('alice');
+      for (const p of ['/ip', '/name']) assert.strictEqual((await srv.add(token, { url: site + p })).item.title, site + p);
+      assert.strictEqual(hits, 0);
+    }, fetchFrom(site))()));
+  }],
 
   ['去重：同一网站的不同链接（没抓到标题）不误报；同链接仍报', withServer(async (srv) => {
     const { token } = await srv.login('alice');
@@ -166,7 +177,7 @@ const cases = [
     assert.strictEqual(duplicates[0].reason, 'similar');
     const r = await srv.req('/items/' + item.id + '/verify', { method: 'POST', token });
     assert.strictEqual(r.data.item.title, title);
-  }, { NEWS_POOL_DISABLE_FETCH: '' })())],
+  }, fetchFrom(site))())],
 
   ['旧数据里没写协议头的链接标题，核查时也能取回真正的标题', withServer(async (srv) => {
     const { token } = await srv.login('alice');
@@ -189,7 +200,7 @@ const cases = [
     await sleep(200);
     await srv.req('/members/' + bob.user.id, { method: 'PATCH', token: alice.token, body: { display_name: '小李' } });
     assert.strictEqual((await adding).item.added_by_name, '小李');
-  }, { NEWS_POOL_DISABLE_FETCH: '' })())],
+  }, fetchFrom(site))())],
 
   ['没写 https:// 的网址补全后保存', withServer(async (srv) => {
     const { token } = await srv.login('alice');
