@@ -11,7 +11,7 @@
  *
  * 它只做「把你的代码同步到独立仓库并发布」，全部走 git / gh 官方命令：
  *   1. 读 package.json 的 version 与 repository
- *   2. 把远程仓库浅克隆到临时目录，用本地代码原样覆盖（排除 node_modules/data/dist/日志）
+ *   2. 把远程仓库浅克隆到临时目录，用本地**已提交到 git 的文件**覆盖（有未提交的改动会停下）
  *   3. 提交并推送到当前主分支
  *   4. 打 tag v<version> 并推送
  *   5. 生成 zip、算 SHA256
@@ -60,6 +60,27 @@ const m = clean.match(/github\.com[/:]([^/]+)\/(.+)$/);
 if (!m) fail('package.json 里没有可识别的 repository（形如 https://github.com/用户名/仓库）。');
 const OWNER = m[1];
 const REPO = m[2];
+
+// 只发布已提交的内容：避免把本地的私人文件、半成品带到公开仓库
+const NOTES_REL = NOTES ? path.relative(ROOT, path.resolve(ROOT, NOTES)).replace(/\\/g, '/') : '';
+let TRACKED;
+let dirty;
+try {
+  TRACKED = capture('git', ['ls-files', '-z']).split('\0').filter(Boolean);
+  const status = ['-c', 'core.quotepath=false', 'status', '--porcelain', '--untracked-files=all', '--', '.'];
+  // 本次的 Release 说明本来就只作为说明上传，不进仓库
+  if (NOTES_REL && !NOTES_REL.startsWith('..') && !path.isAbsolute(NOTES_REL) && !TRACKED.includes(NOTES_REL)) {
+    status.push(':(exclude,literal)' + NOTES_REL);
+  }
+  dirty = capture('git', status);
+} catch (e) {
+  fail('读取本地 git 状态失败（请在用 git 管理的项目目录里运行）：' + String(e.stderr || e.message).trim());
+}
+if (dirty) {
+  fail('工作区有未提交的改动，已停止发布：\n\n' + dirty +
+    '\n\n  请先提交；不想公开的文件请移出项目目录或写进 .gitignore，然后重新运行。');
+}
+if (!TRACKED.length) fail('没有任何已纳入 git 的文件，无法发布。');
 
 /* ---------- 1. 标签是否已存在 ---------- */
 try {
@@ -110,7 +131,7 @@ async function main() {
       run('git', ['clone', repoUrl, work]);
     }
 
-    console.log('[2/6] 用本地代码覆盖（排除 node_modules / data / dist / 日志）…');
+    console.log('[2/6] 用本地已提交的文件覆盖…');
     // 临时克隆里可能没有提交身份（很多人只在本仓库配过 user.name/email）。
     // 从 gh 登录账号推导一个，只写进这个临时目录。
     let hasIdentity = true;
@@ -124,22 +145,14 @@ async function main() {
       run('git', ['config', 'user.email', email], work);
       console.log('  已为本次提交设置身份：' + name + ' <' + email + '>');
     }
-    const EXCLUDE = new Set(['node_modules', 'data', '.git', 'dist']);
     for (const e of fs.readdirSync(work)) {
       if (e === '.git') continue;
       fs.rmSync(path.join(work, e), { recursive: true, force: true });
     }
-    fs.cpSync(ROOT, work, {
-      recursive: true,
-      filter: (src) => {
-        const rel = path.relative(ROOT, src);
-        if (!rel) return true;
-        const parts = rel.split(path.sep);
-        if (parts.some((p) => EXCLUDE.has(p))) return false;
-        if (/\.log$/i.test(rel)) return false;
-        return true;
-      }
-    });
+    for (const rel of TRACKED) {
+      fs.mkdirSync(path.dirname(path.join(work, rel)), { recursive: true });
+      fs.copyFileSync(path.join(ROOT, rel), path.join(work, rel));
+    }
 
     console.log('[3/6] 提交并推送…');
     const branch = capture('git', ['rev-parse', '--abbrev-ref', 'HEAD'], work) || 'main';

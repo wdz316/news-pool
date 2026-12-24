@@ -181,6 +181,7 @@ git push -u origin main
 
 ```bash
 npm run release          # 按 package.json 的 version 自动：同步 → 提交 → 推送 → 打 tag → 出 zip + SHA256 → 建 GitHub Release
+                         # 只发布已提交到 git 的文件；有未提交的改动会停下并列出
 npm run release -- --yes # 跳过确认
 npm run manual           # 用本机 Edge/Chrome 把 docs/使用手册.html 打成 PDF（可选）
 ```
