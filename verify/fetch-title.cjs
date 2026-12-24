@@ -17,6 +17,16 @@ async function allowing(site, fn) {
   try { return await fn(); } finally { delete process.env.NEWS_POOL_TEST_ALLOW_HOST; }
 }
 
+/** 限时等待：请求一直不结束时让用例失败，而不是跟着卡住 */
+function within(ms, promise) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('超过 ' + ms + 'ms 仍未返回')), ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+/** 响应头里直接放未编码的 UTF-8 文字（Node 按单字节写出） */
+const rawHeader = (text) => Buffer.from(text, 'utf8').toString('latin1');
+
 const cases = [
   ['抓标题：GBK 网页不乱码，英文撇号不截断，JSON-LD 转义还原', () => withSite((req, res) => {
     const gbk = Buffer.from([0xd0, 0xc2, 0xce, 0xc5, 0xb1, 0xea, 0xcc, 0xe2]); // “新闻标题”
@@ -54,6 +64,54 @@ const cases = [
   }, (site) => allowing(site, async () => {
     assert.strictEqual(await dedup.fetchTitle(site + '/', 1500), '大写标签的标题');
   }))],
+
+  ['抓标题：网站要求升级协议时马上按失败处理，不等超时', () => withSite((req, res) => {
+    const upgrade = req.url === '/upgrade' ? 'Upgrade: websocket\r\nConnection: Upgrade\r\n' : '';
+    if (req.url === '/hop') { res.writeHead(302, { location: '/upgrade' }); return res.end(); }
+    res.socket.write('HTTP/1.1 101 Switching Protocols\r\n' + upgrade + '\r\n'); // 之后不关连接
+  }, (site) => allowing(site, async () => {
+    for (const p of ['/upgrade', '/plain', '/hop']) {
+      assert.strictEqual(await within(2000, dedup.fetchTitle(site + p, 5000)), null, p);
+    }
+  }))],
+
+  ['抓标题：总时限兜底，网站一直拖着或域名解析没有回音都会按时结束', () => withSite((req, res) => {
+    const drip = { '/info': 'HTTP/1.1 102 Processing\r\n\r\n', '/header': 'X-A: 1\r\n', '/body': '<p>' }[req.url];
+    if (req.url === '/header') res.socket.write('HTTP/1.1 200 OK\r\n');
+    if (req.url === '/body') res.socket.write('HTTP/1.1 200 OK\r\n\r\n');
+    if (req.url === '/hop') return setTimeout(() => { res.writeHead(302, { location: '/hop' }); res.end(); }, 150);
+    const timer = setInterval(() => res.socket.write(drip), 50);
+    res.socket.on('error', () => {}).on('close', () => clearInterval(timer));
+  }, async (site) => {
+    await allowing(site, () => Promise.all(['/info', '/header', '/body', '/hop'].map(async (p) => {
+      assert.strictEqual(await within(2500, dedup.fetchTitle(site + p, 500)), null, p);
+    })));
+    const real = dns.lookup;
+    dns.lookup = () => {}; // 永远不回调
+    try {
+      assert.strictEqual(await within(2500, dedup.fetchTitle('http://silent.test/', 500)), null);
+    } finally { dns.lookup = real; }
+  })],
+
+  ['抓标题：跳转地址直接写中文也能抓到，跳转后的地址仍要检查', () => {
+    let hits = 0;
+    return withSite((req, res) => { hits++; res.end('<title>内网页面的标题</title>'); }, (inner) => withSite((req, res) => {
+      const path = decodeURIComponent(req.url);
+      const port = new URL(inner).port;
+      const to = {
+        '/start': '/目标页?q=新闻', '/encoded': encodeURI('/目标页?q=新闻'),
+        '/inner': inner + '/目标页', '/wide': 'http://１２７。０。０。１:' + port + '/目标页', '/mapped': 'http://[::ffff:127.0.0.1]:' + port + '/目标页'
+      }[path];
+      if (to) { res.writeHead(302, { location: rawHeader(to) }); return res.end(); }
+      res.end(path === '/目标页?q=新闻' ? '<title>中文跳转后的标题</title>' : '<title>走错了的网页标题</title>');
+    }, (site) => allowing(site, async () => {
+      for (const p of ['/start', '/encoded']) assert.strictEqual(await dedup.fetchTitle(site + p), '中文跳转后的标题', p);
+      for (const p of ['/inner', '/wide', '/mapped']) {
+        await assert.rejects(readPage(site + p, { timeoutMs: 2000, headers: {}, enough: () => false }), /不允许访问内网地址/, p);
+      }
+      assert.strictEqual(hits, 0);
+    })));
+  }],
 
   ['域名解析：连接的就是检查过的地址，解析结果变化或混入内网地址都连不进内网', () => {
     let hits = 0;

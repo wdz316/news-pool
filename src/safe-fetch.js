@@ -94,6 +94,11 @@ function get(u, headers, signal) {
     }
     const req = u.protocol === 'https:' ? https.get(u, options, resolve) : http.get(u, options, resolve);
     req.on('error', reject);
+    // 网站回 101（改用别的协议）时不会有 response 事件，要自己结束，否则会一直等下去
+    const refuseUpgrade = () => { req.destroy(); reject(new Error('网站没有返回网页')); };
+    req.on('upgrade', (res, socket) => { socket.destroy(); refuseUpgrade(); });
+    req.on('information', (info) => { if (info.statusCode === 101) refuseUpgrade(); });
+    req.on('close', () => reject(new Error('连接已关闭'))); // 已拿到响应时不起作用
   });
 }
 
@@ -105,14 +110,28 @@ const DECODERS = {
  * 读取网页开头部分，直到 enough(已读内容) 为真或读完。
  * 不是成功响应时返回 null；地址不允许、超时、网络错误时抛错。
  */
-async function readPage(url, { timeoutMs, headers, enough }) {
-  const signal = AbortSignal.timeout(timeoutMs); // 包含所有跳转的总时限
+async function readPage(url, { timeoutMs, ...options }) {
+  const controller = new AbortController();
+  let timer;
+  // 包含所有跳转的总时限。除了中断请求，这里自己也到点就结束，不依赖网络层一定会报错
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => { reject(new Error('读取网页超时')); controller.abort(); }, timeoutMs);
+  });
+  try {
+    return await Promise.race([followAndRead(url, options, controller.signal), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function followAndRead(url, { headers, enough }, signal) {
   let u = new URL(url);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const res = await get(u, { ...headers, 'accept-encoding': 'gzip, deflate, br' }, signal);
     try {
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
-        u = new URL(res.headers.location, u);
+        // Node 按单字节解读响应头，未编码的中文要还原成 UTF-8；新地址在下一轮 get() 里照常检查
+        u = new URL(Buffer.from(res.headers.location, 'latin1').toString('utf8'), u);
         continue;
       }
       if (res.statusCode < 200 || res.statusCode > 299) return null;

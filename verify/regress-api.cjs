@@ -127,6 +127,19 @@ const cases = [
     ws.close();
   }, fetchFrom(site))())],
 
+  ['网站要求升级协议时，添加和核查都很快返回，条目照常加入', () => withSite((req, res) => {
+    res.socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+  }, (site) => withServer(async (srv) => {
+    const { token } = await srv.login('alice');
+    const soon = (promise) => Promise.race([promise, sleep(4000).then(() => { throw new Error('请求没有按时返回'); })]);
+    const url = site + '/upgrade-only-news';
+    const added = await soon(srv.req('/items', { method: 'POST', token, body: { url } }));
+    assert.strictEqual(added.data.item.title, 'upgrade only news');
+    const { item } = await srv.add(token, { title: url + '-2', url: url + '-2' });
+    const checked = await soon(srv.req('/items/' + item.id + '/verify', { method: 'POST', token }));
+    assert.strictEqual(checked.status, 200);
+  }, fetchFrom(site))())],
+
   ['默认不抓内网地址：条目照常添加，内网服务收不到任何请求', () => {
     let hits = 0;
     return withSite((req, res) => { hits++; res.end('<title>内网页面的标题</title>'); }, (site) => withServer(async (srv) => {
