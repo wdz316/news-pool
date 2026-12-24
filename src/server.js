@@ -298,6 +298,9 @@ async function handleApi(req, res, pathname) {
       let title = typeof body.title === 'string' ? body.title.trim() : '';
       const note = typeof body.note === 'string' && body.note.trim() ? body.note.trim() : null;
 
+      // 粘贴的网址常常没有 https://，补全后才能抓标题、才能点开
+      if (url && !/^https?:\/\//i.test(url) && dedup.normalizeUrl(url)) url = 'https://' + url;
+
       if (!url && !title && !note) {
         return respond(res, 400, { error: '请提供链接或标题' });
       }

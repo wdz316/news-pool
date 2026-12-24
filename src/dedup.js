@@ -115,6 +115,11 @@ function verifyMentionsUrl(json, urlNorm) {
   return false;
 }
 
+/** 标题其实是链接（没抓到标题时的兜底）：同一网站的链接彼此很像，不能拿来比相似度 */
+function isUrlTitle(title) {
+  return /^https?:\/\//i.test(String(title || '').trim());
+}
+
 /** 在池内查找重复项。 */
 function findDuplicates(db, opts) {
   const urlNorm = opts.urlNorm || null;
@@ -137,7 +142,7 @@ function findDuplicates(db, opts) {
       best = { reason: 'verify', score: 1 };
     } else if (titleNorm && row.title_norm && row.title_norm === titleNorm) {
       best = { reason: 'title', score: 1 };
-    } else {
+    } else if (!isUrlTitle(opts.title) && !isUrlTitle(row.title)) {
       const score = similarity(opts.title || '', row.title);
       if (score >= SIMILAR_THRESHOLD) best = { reason: 'similar', score };
     }
@@ -166,7 +171,6 @@ function findDuplicates(db, opts) {
 
 function decodeHtmlEntities(s) {
   return String(s)
-    .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
@@ -178,7 +182,8 @@ function decodeHtmlEntities(s) {
     })
     .replace(/&#x([0-9a-f]+);/gi, (_, h) => {
       try { return String.fromCodePoint(parseInt(h, 16)); } catch { return ''; }
-    });
+    })
+    .replace(/&amp;/g, '&'); // 必须最后处理，否则 &amp;lt; 会被还原两次
 }
 
 /** 取 <meta property/name="key" content="...">，不依赖属性顺序 */
@@ -186,8 +191,8 @@ function metaContent(html, key) {
   const re = new RegExp('<meta[^>]*?(?:property|name)\\s*=\\s*["\']' + key + '["\'][^>]*>', 'i');
   const m = html.match(re);
   if (!m) return null;
-  const c = m[0].match(/content\s*=\s*["']([^"']*)["']/i);
-  return c ? decodeHtmlEntities(c[1].replace(/\s+/g, ' ').trim()) : null;
+  const c = m[0].match(/content\s*=\s*(["'])([\s\S]*?)\1/i); // 值里可能含另一种引号
+  return c ? decodeHtmlEntities(c[2]) : null;
 }
 
 function hostOf(url) {
@@ -198,11 +203,29 @@ function brandOf(host) {
   return String(host || '').split('.')[0].toLowerCase();
 }
 
-/** 清洗标题：去空白/实体，并去掉尾部「 - 站点名」 */
+/** JSON-LD 里的标题带 JSON 转义（\uXXXX、\"），还原失败时返回 null */
+function jsonLdHeadline(html) {
+  const m = html.match(/"headline"\s*:\s*("(?:[^"\\]|\\.)*")/i);
+  if (!m) return null;
+  try { return decodeHtmlEntities(JSON.parse(m[1])); } catch { return null; }
+}
+
+/** 按响应头 / <meta> 声明的编码解码（不少中文站仍是 GBK），默认 UTF-8 */
+function decodeHtml(buf, contentType) {
+  const declared = /charset\s*=\s*["']?([\w-]+)/i.exec(contentType || '') ||
+    /<meta[^>]+charset\s*=\s*["']?([\w-]+)/i.exec(buf.toString('latin1'));
+  try {
+    return new TextDecoder(declared ? declared[1] : 'utf-8').decode(buf);
+  } catch {
+    return new TextDecoder().decode(buf); // 声明了不认识的编码
+  }
+}
+
+/** 清洗标题：去空白，并去掉尾部「 - 站点名」 */
 function cleanTitle(raw, opts = {}) {
-  let t = decodeHtmlEntities(String(raw || '').replace(/\s+/g, ' ').trim());
+  let t = String(raw || '').replace(/\s+/g, ' ').trim();
   if (!t) return '';
-  const siteName = (opts.siteName || '').toLowerCase();
+  const siteName = (opts.siteName || '').trim().toLowerCase();
   const brand = brandOf(opts.host || '');
   const seps = [' - ', ' | ', ' – ', ' — ', ' _ ', ' » ', ' · ', ' :: '];
   for (const sep of seps) {
@@ -270,36 +293,23 @@ async function fetchTitle(url, timeoutMs = 6000, maxBytes = 1024 * 1024) {
         'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8'
       }
     });
-    if (!res.ok) return null;
+    if (!res.ok || !res.body) return null;
 
-    let html = '';
-    if (res.body && typeof res.body.getReader === 'function') {
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let received = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        received += value.length;
-        html += decoder.decode(value, { stream: true });
-        if (received >= maxBytes) {
-          try { await reader.cancel(); } catch { /* ignore */ }
-          break;
-        }
-        if (html.indexOf('</head>') !== -1) break;
-      }
-    } else {
-      html = (await res.text()).slice(0, maxBytes);
+    let buf = Buffer.alloc(0);
+    // 标题都在 <head> 里，读到这里就够了；提前退出循环会自动取消剩余下载
+    for await (const chunk of res.body) {
+      buf = Buffer.concat([buf, chunk]);
+      if (buf.length >= maxBytes || buf.includes('</head>')) break;
     }
+    const html = decodeHtml(buf, res.headers.get('content-type'));
 
     const host = hostOf(url);
     const ogTitle = metaContent(html, 'og:title');
     const twTitle = metaContent(html, 'twitter:title');
-    const ldMatch = html.match(/"headline"\s*:\s*"((?:[^"\\]|\\.)*)"/i);
     const titleTag = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     const siteName = metaContent(html, 'og:site_name') || metaContent(html, 'application-name');
 
-    const raw = ogTitle || twTitle || (ldMatch && ldMatch[1]) || (titleTag && titleTag[1]) || '';
+    const raw = ogTitle || twTitle || jsonLdHeadline(html) || (titleTag && decodeHtmlEntities(titleTag[1])) || '';
     const cleaned = cleanTitle(raw, { siteName, host });
     return cleaned ? cleaned.slice(0, 300) : null;
   } catch {
