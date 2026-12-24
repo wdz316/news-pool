@@ -112,7 +112,9 @@ async function deriveTitle(url) {
 // ---------------- WebSocket 广播中心 ----------------
 
 const wss = new WebSocketServer({ noServer: true });
-const hub = new Map(); // poolId -> Map<ws, {userId, display_name}>
+const hub = new Map(); // poolId -> Map<ws, {userId, token}>
+// 心跳间隔（毫秒）；环境变量仅供测试缩短等待
+const WS_HEARTBEAT = Number(process.env.NEWS_POOL_WS_HEARTBEAT) || 30000;
 
 function broadcast(poolId, msg) {
   const set = hub.get(poolId);
@@ -131,12 +133,30 @@ function broadcastPresence(poolId) {
   broadcast(poolId, { type: 'presence', online });
 }
 
+/** 断开某个池里符合条件的实时连接（退出登录 / 成员被删除后不应再收到内容） */
+function closeSockets(poolId, match) {
+  for (const [ws, info] of hub.get(poolId) || []) {
+    if (match(info)) ws.close(1008);
+  }
+}
+
+// 对方断网时连接不会自动关闭：一轮心跳没有回应就清理，保证在线人数准确
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.isAlive) { ws.terminate(); continue; }
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, WS_HEARTBEAT).unref();
+
 wss.on('connection', (ws, ctx) => {
-  const { poolId, user } = ctx;
+  const { poolId, user, token } = ctx;
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
   const db = dbm.openPool(poolId);
 
   if (!hub.has(poolId)) hub.set(poolId, new Map());
-  hub.get(poolId).set(ws, { userId: user.id, display_name: user.display_name });
+  hub.get(poolId).set(ws, { userId: user.id, token });
 
   try {
     ws.send(JSON.stringify({ type: 'snapshot', items: dbm.listItems(db) }));
@@ -212,6 +232,7 @@ async function handleApi(req, res, pathname) {
 
   if (action === 'logout' && method === 'POST') {
     dbm.deleteSession(db, ctx.token);
+    closeSockets(poolId, (info) => info.token === ctx.token);
     return respond(res, 200, { ok: true });
   }
 
@@ -285,6 +306,8 @@ async function handleApi(req, res, pathname) {
       if (!title && url) {
         const t = await deriveTitle(url);
         if (t) title = t;
+        // 抓标题可能要好几秒，期间账号可能已退出或被删除
+        if (!auth()) return respond(res, 401, { error: '未登录或登录已失效' });
       }
       if (!title && url) title = url; // 最终兜底
 
@@ -322,11 +345,12 @@ async function handleApi(req, res, pathname) {
       if (row.url && (!title || /^https?:\/\//i.test(title))) {
         const t = await deriveTitle(row.url);
         if (t) {
-          db.prepare('UPDATE news_items SET title = ?, title_norm = ?, updated_at = ? WHERE id = ?')
-            .run(t, dedup.normalizeTitle(t), dbm.nowIso(), id);
+          // 抓取期间别人可能已改好标题，只在标题没变时才写入
+          retitled = db.prepare('UPDATE news_items SET title = ?, title_norm = ?, updated_at = ? WHERE id = ? AND title = ?')
+            .run(t, dedup.normalizeTitle(t), dbm.nowIso(), id, row.title).changes > 0;
           row = dbm.getItem(db, id);
-          title = t;
-          retitled = true;
+          if (!row) return respond(res, 404, { error: '条目不存在' });
+          title = String(row.title || '').trim();
         }
       }
 
@@ -337,7 +361,8 @@ async function handleApi(req, res, pathname) {
 
       const r = await search.webSearch(q);
       const verify = { at: dbm.nowIso(), query: r.query, engine: r.engine, results: r.results, error: r.error || null };
-      dbm.setItemVerify(db, id, verify);
+      // 搜索期间条目可能已被删除
+      if (!dbm.setItemVerify(db, id, verify)) return respond(res, 404, { error: '条目不存在' });
       const updated = dbm.itemRowToJson(dbm.getItem(db, id));
       broadcast(poolId, { type: 'item_updated', item: updated });
       return respond(res, 200, { item: updated, retitled });
@@ -353,6 +378,7 @@ async function handleApi(req, res, pathname) {
 
     if ((method === 'PATCH' || method === 'DELETE') && rest.length === 1) {
       const id = rest[0];
+      const body = method === 'PATCH' ? await readJson(req) : null; // 先读完再查，之后不再等待
       const row = dbm.getItem(db, id);
       if (!row) return respond(res, 404, { error: '条目不存在' });
 
@@ -366,7 +392,6 @@ async function handleApi(req, res, pathname) {
       }
 
       // PATCH
-      const body = await readJson(req);
       const fields = {};
       if ('title' in body) {
         fields.title = String(body.title || '');
@@ -458,6 +483,7 @@ async function handleApi(req, res, pathname) {
       const target = dbm.userById(db, id);
       if (!target) return respond(res, 404, { error: '成员不存在' });
       dbm.deleteUser(db, id);
+      closeSockets(poolId, (info) => info.userId === id);
       const members = dbm.listUsers(db).map(dbm.publicUser);
       broadcast(poolId, { type: 'members_changed', members });
       return respond(res, 200, { ok: true });
@@ -540,15 +566,21 @@ server.on('upgrade', (req, socket, head) => {
   const m = /^\/ws\/pool\/([^/]+)$/.exec(url.pathname);
   if (!m) { socket.destroy(); return; }
   const poolId = m[1];
-  if (!dbm.getPool(poolId)) { socket.destroy(); return; }
-
-  const db = dbm.openPool(poolId);
-  const session = dbm.getSession(db, url.searchParams.get('token'));
-  const user = session && dbm.userById(db, session.user_id);
+  const token = url.searchParams.get('token');
+  let user = null;
+  try {
+    if (dbm.getPool(poolId)) {
+      const db = dbm.openPool(poolId);
+      const session = dbm.getSession(db, token);
+      user = session && dbm.userById(db, session.user_id);
+    }
+  } catch (e) {
+    console.error('[ws]', e);
+  }
   if (!user) { socket.destroy(); return; }
 
   wss.handleUpgrade(req, socket, head, (ws) => {
-    wss.emit('connection', ws, { poolId, user });
+    wss.emit('connection', ws, { poolId, user, token });
   });
 });
 

@@ -287,13 +287,13 @@ function clearItems(db) {
   return db.prepare('DELETE FROM news_items').run().changes;
 }
 
-/** 保存某条目的核查结果（JSON 字符串） */
+/** 保存某条目的核查结果（JSON 字符串）；条目已不存在时返回 false */
 function setItemVerify(db, id, verify) {
-  db.prepare('UPDATE news_items SET verify_json = ?, updated_at = ? WHERE id = ?').run(
+  return db.prepare('UPDATE news_items SET verify_json = ?, updated_at = ? WHERE id = ?').run(
     JSON.stringify(verify),
     nowIso(),
     id
-  );
+  ).changes > 0;
 }
 
 function insertItem(db, data) {
