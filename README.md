@@ -120,11 +120,15 @@ npm run audit
 7. 顶栏 **统计** → 月历网格，确认每天的「准备 / 已播」数。
 8. 顶栏 **外观** → 挑一套风格（如「暗夜玻璃」「赛博霓虹」）→ 界面立即变样；刷新后仍是你选的；换个浏览器 / 无痕窗口仍是默认（各人各选）。
 
-自动化冒烟测试（135 项）：
+自动化测试（改完代码后跑一遍，需要本机已装 Edge 或 Chrome，不会另外下载浏览器）：
 
 ```bash
-npm test        # 或 node verify/smoke.cjs
+npm install     # 首次需要：安装测试用的开发依赖（一键启动脚本不会装它）
+npm test        # 语法检查 + 冒烟 + 服务端回归 + 前端回归 + 浏览器流程 + 自查，并行执行
 ```
+
+单独跑某一部分：`node verify/browser.cjs`，后面可加用例名片段，如 `node verify/browser.cjs 重启`。
+测试使用临时数据目录和空闲端口，不碰 `data/`；截图输出到 `dist/test-shots/`。
 
 ---
 
@@ -151,7 +155,7 @@ news-pool/
     search.js    联网搜索（核查其他来源）：DuckDuckGo Lite → Bing
     social.js    社交链接展开：X/Twitter 取回推文正文（fxtwitter → oEmbed）
   public/        前端（无构建：index.html / app.js / style.css）
-  verify/        冒烟测试
+  verify/        自动化测试（run.cjs 总入口 / smoke 冒烟 / regress-* 回归 / browser 浏览器流程）
   design-preview/ 界面外观设计稿（静态 HTML，非应用运行时；会加载在线字体）
   data/          运行时生成：pools.json + pools/<id>/news.db（已 gitignore，勿提交）
 ```

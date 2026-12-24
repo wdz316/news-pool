@@ -298,7 +298,7 @@ async function handleApi(req, res, pathname) {
       let title = typeof body.title === 'string' ? body.title.trim() : '';
       const note = typeof body.note === 'string' && body.note.trim() ? body.note.trim() : null;
 
-      // 粘贴的网址常常没有 https://，补全后才能抓标题、才能点开
+      // 粘贴的网址常常没写协议头，补全后才能抓标题、才能点开
       if (url && !/^https?:\/\//i.test(url) && dedup.normalizeUrl(url)) url = 'https://' + url;
 
       if (!url && !title && !note) {
@@ -317,14 +317,14 @@ async function handleApi(req, res, pathname) {
       const urlNorm = url ? dedup.normalizeUrl(url) : null;
       const titleNorm = dedup.normalizeTitle(title);
 
-      const duplicates = dedup.findDuplicates(db, { urlNorm, titleNorm, title, excludeId: null });
+      const duplicates = dedup.findDuplicates(db, { urlNorm, titleNorm, title });
 
       const row = dbm.insertItem(db, {
         title,
         url: url || null,
         url_norm: urlNorm,
         title_norm: titleNorm,
-        source: url ? dedup.deriveSource(url) : null,
+        source: dedup.hostOf(url) || null,
         note,
         planned_date: typeof body.planned_date === 'string' && body.planned_date ? body.planned_date : dbm.todayLocal(),
         added_by: ctx.user.id,

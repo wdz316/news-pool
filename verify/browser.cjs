@@ -246,6 +246,7 @@ const cases = [
       await a.keyboard.press('Escape');
     }
     await a.evaluate(() => { delete document.documentElement.dataset.theme; });
+    await a.evaluate(() => window.scrollTo(0, 0));
     await shot(a, 'list-' + width);
     for (const [open, card_, shut] of [['#btn-stats', '#stats-modal', '#stats-close'], ['#btn-theme', '#theme-modal', '#theme-close'], ['#btn-members', '#members-modal', '#members-close']]) {
       await a.click(open);

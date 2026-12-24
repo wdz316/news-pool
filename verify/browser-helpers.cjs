@@ -79,7 +79,7 @@ async function addTitle(page, title, note) {
 
 async function shot(page, name) {
   fs.mkdirSync(SHOTS, { recursive: true });
-  await page.screenshot({ path: path.join(SHOTS, name + '.png') });
+  await page.screenshot({ path: path.join(SHOTS, name + '.png'), animations: 'disabled' });
 }
 
 module.exports = { SHOTS, launch, close: () => browser && browser.close(), withApp, signIn, card, menu, addTitle, shot };

@@ -6,29 +6,22 @@
 
 const dedup = require('./dedup');
 
-const UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
-
-const DEFAULT_TIMEOUT = Number(process.env.NEWS_POOL_SEARCH_TIMEOUT || 8000);
+const SEARCH_TIMEOUT = Number(process.env.NEWS_POOL_SEARCH_TIMEOUT || 8000);
 const MAX_RESULTS = 8;
 
 function decode(s) {
   return dedup.decodeHtmlEntities(String(s || '')).replace(/\s+/g, ' ').trim();
 }
 
-function hostOf(url) {
-  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
-}
-
-async function httpGet(url, timeoutMs) {
+async function httpGet(url) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs || DEFAULT_TIMEOUT);
+  const timer = setTimeout(() => controller.abort(), SEARCH_TIMEOUT);
   try {
     const res = await fetch(url, {
       redirect: 'follow',
       signal: controller.signal,
       headers: {
-        'user-agent': UA,
+        'user-agent': dedup.USER_AGENT,
         accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8'
       }
@@ -69,7 +62,7 @@ function parseDdgLite(html) {
     out.push({
       title: decode(links[i][1].replace(/<[^>]+>/g, '')) || url,
       url,
-      source: hostOf(url),
+      source: dedup.hostOf(url),
       snippet: snips[i] ? decode(snips[i][1].replace(/<[^>]+>/g, '')) : ''
     });
   }
@@ -90,7 +83,7 @@ function parseBing(html) {
     out.push({
       title: decode(a[2].replace(/<[^>]+>/g, '')) || url,
       url,
-      source: hostOf(url),
+      source: dedup.hostOf(url),
       snippet: sp ? decode(sp[1].replace(/<[^>]+>/g, '')) : ''
     });
   }
@@ -146,4 +139,4 @@ async function webSearch(query) {
   return { engine: null, query: q, results: [], error: '未找到其他来源或搜索引擎暂不可用' };
 }
 
-module.exports = { webSearch, cleanQuery, parseDdgLite, parseBing, realDdgUrl, hostOf };
+module.exports = { webSearch, cleanQuery };

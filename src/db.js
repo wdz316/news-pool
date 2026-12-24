@@ -106,11 +106,6 @@ function getPool(poolId) {
   return Object.hasOwn(reg, poolId) ? reg[poolId] : null;
 }
 
-function listPools() {
-  const reg = readRegistry();
-  return Object.entries(reg).map(([id, v]) => ({ id, name: v.name, created_at: v.created_at }));
-}
-
 // ---------- 打开/初始化池数据库 ----------
 
 function openPool(poolId) {
@@ -323,19 +318,13 @@ function insertItem(db, data) {
 }
 
 module.exports = {
-  ROOT,
-  DATA_DIR,
-  POOLS_DIR,
-  REGISTRY_PATH,
   ensureDirs,
   readRegistry,
   writeRegistry,
   getPool,
-  listPools,
   openPool,
   hashPassword,
   verifyPassword,
-  createToken,
   userByUsername,
   userById,
   listUsers,
@@ -354,7 +343,6 @@ module.exports = {
   setItemVerify,
   insertItem,
   itemRowToJson,
-  newId,
   nowIso,
   todayLocal
 };

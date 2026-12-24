@@ -13,6 +13,10 @@ const TRACKING_PARAMS = new Set([
 
 const SIMILAR_THRESHOLD = 0.6;
 
+// 抓网页、搜索、取推文共用的浏览器标识
+const USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
 /**
  * 规范化 URL：统一 https、小写主机、去 fragment、去跟踪参数、排序参数、去尾斜杠
  * 返回 null 表示不是合法 http(s) URL。
@@ -124,7 +128,6 @@ function isUrlTitle(title) {
 function findDuplicates(db, opts) {
   const urlNorm = opts.urlNorm || null;
   const titleNorm = opts.titleNorm || '';
-  const excludeId = opts.excludeId || null;
 
   const rows = db
     .prepare('SELECT id, title, url_norm, title_norm, added_by_name, status, verify_json FROM news_items')
@@ -132,7 +135,6 @@ function findDuplicates(db, opts) {
 
   const matches = [];
   for (const row of rows) {
-    if (excludeId && row.id === excludeId) continue;
     let best = null;
 
     if (urlNorm && row.url_norm && row.url_norm === urlNorm) {
@@ -288,7 +290,7 @@ async function fetchTitle(url, timeoutMs = 6000, maxBytes = 1024 * 1024) {
       redirect: 'follow',
       signal: controller.signal,
       headers: {
-        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'user-agent': USER_AGENT,
         'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8'
       }
@@ -319,26 +321,15 @@ async function fetchTitle(url, timeoutMs = 6000, maxBytes = 1024 * 1024) {
   }
 }
 
-/** 从 URL 推断来源站名 */
-function deriveSource(url) {
-  return hostOf(url) || null;
-}
-
 module.exports = {
   normalizeUrl,
   normalizeTitle,
-  tokenizeTitle,
-  jaccard,
-  charBigrams,
   similarity,
   findDuplicates,
   decodeHtmlEntities,
-  metaContent,
-  cleanTitle,
   isJunkTitle,
-  slugToTitle,
   titleFromUrl,
   fetchTitle,
-  deriveSource,
-  SIMILAR_THRESHOLD
+  hostOf,
+  USER_AGENT
 };

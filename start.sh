@@ -17,7 +17,7 @@ fi
 
 if [ ! -d node_modules ]; then
   echo "  首次运行：正在安装依赖（只需一次）..."
-  npm install
+  npm install --omit=dev
 fi
 
 PORT="${PORT:-3210}"

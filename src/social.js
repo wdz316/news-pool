@@ -7,17 +7,10 @@
 
 const dedup = require('./dedup');
 
-const UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
-
 const SOCIAL_HOSTS = new Set(['x.com', 'twitter.com', 'mobile.x.com', 'mobile.twitter.com']);
 
-function hostOf(url) {
-  try { return new URL(url).hostname.toLowerCase().replace(/^www\./, ''); } catch { return ''; }
-}
-
 function isSocial(url) {
-  return SOCIAL_HOSTS.has(hostOf(url));
+  return SOCIAL_HOSTS.has(dedup.hostOf(url));
 }
 
 /** 从 status 链接里解析 用户名 + 状态ID */
@@ -39,7 +32,7 @@ async function getJson(url, timeoutMs = 7000) {
       redirect: 'follow',
       signal: c.signal,
       headers: {
-        'user-agent': UA,
+        'user-agent': dedup.USER_AGENT,
         accept: 'application/json,text/html;q=0.9,*/*;q=0.8',
         'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8'
       }
@@ -104,4 +97,4 @@ async function unfurl(url) {
   return r;
 }
 
-module.exports = { isSocial, parseStatus, unfurl, cleanText, hostOf };
+module.exports = { isSocial, unfurl, cleanText };

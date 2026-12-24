@@ -4,7 +4,6 @@
 
 :root {
   --bg: #9d9b95;                     /* 暖灰底（参考站首页的可见背景色） */
-  --bg-2: #a6a49e;
   --panel: rgba(255, 255, 255, .10); /* 抬起的卡片 */
   --panel-2: rgba(0, 0, 0, .06);     /* 输入框 / 悬停 */
   --paper: #efebe3;                  /* 弹窗（米纸色） */
@@ -13,7 +12,6 @@
   --text: #111110;                   /* 近黑正文 */
   --muted: #33312c;                  /* 次级文字（暖灰底上也能达 AA） */
   --muted-2: #6b6963;
-  --white: #ffffff;                  /* 反白 */
   --amber: #8a5305;                  /* 深琥珀（白底上对比度更足） */
   --amber-bright: #f29d2e;
   --sage: #4f6b4c;
@@ -190,7 +188,6 @@ select option { background: var(--paper); color: var(--text); }
 }
 .toolbar .grow { flex: 1 1 300px; }
 .toolbar .add-note { flex: 1 1 240px; }
-.toolbar .title-input { flex: 1 1 200px; }
 .toolbar button.primary { padding: 11px 24px; }
 .toolbar-hint { margin: 0; padding: 10px 24px; color: var(--muted); font-size: 12px; background: var(--bg); border-bottom: 1px solid var(--line); letter-spacing: .03em; }
 
@@ -410,7 +407,7 @@ select option { background: var(--paper); color: var(--text); }
 }
 
 @media (max-width: 720px) {
-  .toolbar .grow, .toolbar .title-input { flex: 1 1 100%; }
+  .toolbar .grow { flex: 1 1 100%; }
   .topbar { flex-wrap: wrap; }
   .brand { font-size: 15px; }
   .item-row { flex-wrap: wrap; }
@@ -551,9 +548,9 @@ html, body { font-family: var(--font); }
 
 /* ---------- 01 暖调编辑 · Warm Editorial ---------- */
 [data-theme="warm"] {
-  --bg: #f7f6f3; --bg-2: #f2f0ec; --panel: rgba(0,0,0,.03); --panel-2: #f1f0ee;
+  --bg: #f7f6f3; --panel: rgba(0,0,0,.03); --panel-2: #f1f0ee;
   --paper: #fff; --line: #eaeaea; --line-strong: #d8d6d2;
-  --text: #111; --muted: #787774; --muted-2: #9b9894; --white: #fff;
+  --text: #111; --muted: #787774; --muted-2: #9b9894;
   --amber: #956400; --amber-bright: #c99a2e; --sage: #346538; --rust: #b4442b; --teal: #1f6c9f;
   --radius: 10px; --radius-sm: 8px;
   --shadow: 0 1px 2px rgba(0,0,0,.04), 0 12px 30px -16px rgba(0,0,0,.16);
@@ -569,9 +566,9 @@ html, body { font-family: var(--font); }
 
 /* ---------- 02 暗夜玻璃 · OLED Glass ---------- */
 [data-theme="oled"] {
-  --bg: #050505; --bg-2: #0a0a0b; --panel: rgba(255,255,255,.035); --panel-2: rgba(255,255,255,.07);
+  --bg: #050505; --panel: rgba(255,255,255,.035); --panel-2: rgba(255,255,255,.07);
   --paper: #111113; --line: rgba(255,255,255,.10); --line-strong: rgba(255,255,255,.22);
-  --text: #f4f4f5; --muted: #b8b8bd; --muted-2: #7d7d85; --white: #fff;
+  --text: #f4f4f5; --muted: #b8b8bd; --muted-2: #7d7d85;
   --amber: #f2b45c; --amber-bright: #f2b45c; --sage: #6fd39a; --rust: #ff6b6b; --teal: #7cc7ff;
   --radius: 16px; --radius-sm: 12px;
   --shadow: 0 0 0 1px rgba(255,255,255,.06), 0 34px 80px -34px rgba(0,0,0,.95);
@@ -587,9 +584,9 @@ html, body { font-family: var(--font); }
 
 /* ---------- 03 工业蓝图 · Swiss Print ---------- */
 [data-theme="print"] {
-  --bg: #f4f4f0; --bg-2: #eae8e3; --panel: rgba(0,0,0,.05); --panel-2: #eae8e3;
+  --bg: #f4f4f0; --panel: rgba(0,0,0,.05); --panel-2: #eae8e3;
   --paper: #f4f4f0; --line: rgba(5,5,5,.9); --line-strong: #050505;
-  --text: #050505; --muted: #6b6b66; --muted-2: #8a8a84; --white: #fff;
+  --text: #050505; --muted: #6b6b66; --muted-2: #8a8a84;
   --amber: #e61919; --amber-bright: #ff3b3b; --sage: #1f6b3a; --rust: #e61919; --teal: #1f6c9f;
   --radius: 0; --radius-sm: 0; --shadow: none; --ring: 0 0 0 3px rgba(5,5,5,.28);
   --input-bg: transparent; --card-bg: transparent; --card-bg-hover: #eae8e3; --note-bg: #eae8e3;
@@ -610,9 +607,9 @@ html, body { font-family: var(--font); }
 
 /* ---------- 04 战术终端 · Telemetry CRT ---------- */
 [data-theme="crt"] {
-  --bg: #0a0a0a; --bg-2: #111214; --panel: #101113; --panel-2: #191b1e;
+  --bg: #0a0a0a; --panel: #101113; --panel-2: #191b1e;
   --paper: #0e0f11; --line: #2a2c30; --line-strong: #3a3d42;
-  --text: #eaeaea; --muted: #9a9c9f; --muted-2: #6a6d70; --white: #fff;
+  --text: #eaeaea; --muted: #9a9c9f; --muted-2: #6a6d70;
   --amber: #ff2a2a; --amber-bright: #ff5a5a; --sage: #4af626; --rust: #ff2a2a; --teal: #6fd3ff;
   --radius: 2px; --radius-sm: 2px; --shadow: 0 0 0 1px #2a2c30; --ring: 0 0 0 3px rgba(74,246,38,.35);
   --input-bg: #0e0f11; --card-bg: #101113; --card-bg-hover: #15171a; --note-bg: #15171a;
@@ -631,9 +628,9 @@ html, body { font-family: var(--font); }
 
 /* ---------- 05 软结构主义 · Soft Structuralism ---------- */
 [data-theme="soft"] {
-  --bg: #f5f5f7; --bg-2: #ededf0; --panel: rgba(255,255,255,.7); --panel-2: rgba(0,0,0,.05);
+  --bg: #f5f5f7; --panel: rgba(255,255,255,.7); --panel-2: rgba(0,0,0,.05);
   --paper: #fff; --line: rgba(0,0,0,.08); --line-strong: rgba(0,0,0,.18);
-  --text: #0b0b0d; --muted: #86868b; --muted-2: #aeaeb2; --white: #fff;
+  --text: #0b0b0d; --muted: #86868b; --muted-2: #aeaeb2;
   --amber: #b06f1a; --amber-bright: #d98a1f; --sage: #2f7d4f; --rust: #c0392b; --teal: #2f6fa8;
   --radius: 20px; --radius-sm: 14px;
   --shadow: 0 1px 2px rgba(0,0,0,.03), 0 18px 40px -16px rgba(0,0,0,.14);
@@ -649,9 +646,9 @@ html, body { font-family: var(--font); }
 
 /* ---------- 06 暖金奢品 · Editorial Luxury ---------- */
 [data-theme="luxury"] {
-  --bg: #fdfbf7; --bg-2: #f6f2ea; --panel: rgba(42,35,28,.04); --panel-2: #f6f2ea;
+  --bg: #fdfbf7; --panel: rgba(42,35,28,.04); --panel-2: #f6f2ea;
   --paper: #fffdf9; --line: #e6dfd2; --line-strong: #d8cfbf;
-  --text: #241e17; --muted: #8a7f70; --muted-2: #a89c8a; --white: #fff;
+  --text: #241e17; --muted: #8a7f70; --muted-2: #a89c8a;
   --amber: #b08a4a; --amber-bright: #c9a463; --sage: #5f6f52; --rust: #a1543a; --teal: #5f6f52;
   --radius: 4px; --radius-sm: 3px;
   --shadow: 0 26px 60px -34px rgba(42,35,28,.5); --ring: 0 0 0 3px rgba(176,138,74,.35);
@@ -668,9 +665,9 @@ html, body { font-family: var(--font); }
 
 /* ---------- 07 氰版蓝图 · Cyanotype Blueprint ---------- */
 [data-theme="blueprint"] {
-  --bg: #0b2947; --bg-2: #0e3357; --panel: rgba(140,205,235,.06); --panel-2: rgba(140,205,235,.12);
+  --bg: #0b2947; --panel: rgba(140,205,235,.06); --panel-2: rgba(140,205,235,.12);
   --paper: #0e3357; --line: rgba(140,205,235,.34); --line-strong: rgba(160,220,245,.7);
-  --text: #c6ecff; --muted: #8fd6f0; --muted-2: #5f86a8; --white: #eaf4fa;
+  --text: #c6ecff; --muted: #8fd6f0; --muted-2: #5f86a8;
   --amber: #7fe3ff; --amber-bright: #c6ecff; --sage: #ffb454; --rust: #ff8a7a; --teal: #8fd6f0;
   --radius: 0; --radius-sm: 0; --shadow: none; --ring: 0 0 0 3px rgba(140,205,235,.4);
   --input-bg: transparent; --card-bg: rgba(140,205,235,.04); --card-bg-hover: rgba(140,205,235,.16); --note-bg: rgba(140,205,235,.06);
@@ -693,9 +690,9 @@ html, body { font-family: var(--font); }
 
 /* ---------- 08 双色丝网 · Riso Duotone ---------- */
 [data-theme="riso"] {
-  --bg: #f4f1ea; --bg-2: #ece7db; --panel: rgba(27,58,107,.05); --panel-2: rgba(27,58,107,.08);
+  --bg: #f4f1ea; --panel: rgba(27,58,107,.05); --panel-2: rgba(27,58,107,.08);
   --paper: #f4f1ea; --line: #1b3a6b; --line-strong: #1b3a6b;
-  --text: #16181d; --muted: #5f6470; --muted-2: #8b90a0; --white: #fff;
+  --text: #16181d; --muted: #5f6470; --muted-2: #8b90a0;
   --amber: #ff4d6d; --amber-bright: #ff6d88; --sage: #1b3a6b; --rust: #e0405a; --teal: #274e8a;
   --radius: 2px; --radius-sm: 2px; --shadow: 4px 4px 0 #1b3a6b; --ring: 0 0 0 3px rgba(255,77,109,.35);
   --input-bg: #f4f1ea; --card-bg: #f4f1ea; --card-bg-hover: #ece7db; --note-bg: rgba(255,77,109,.10);
@@ -712,9 +709,9 @@ html, body { font-family: var(--font); }
 
 /* ---------- 09 层叠卡片 · Z-Axis Cascade ---------- */
 [data-theme="zaxis"] {
-  --bg: #e6e1d7; --bg-2: #dcd6c9; --panel: rgba(0,0,0,.04); --panel-2: rgba(0,0,0,.07);
+  --bg: #e6e1d7; --panel: rgba(0,0,0,.04); --panel-2: rgba(0,0,0,.07);
   --paper: #fffefb; --line: rgba(0,0,0,.10); --line-strong: rgba(0,0,0,.20);
-  --text: #1a1a1c; --muted: #87817a; --muted-2: #a8a29a; --white: #fff;
+  --text: #1a1a1c; --muted: #87817a; --muted-2: #a8a29a;
   --amber: #c9761d; --amber-bright: #e08a2a; --sage: #3d7a55; --rust: #b2483a; --teal: #2f5f9e;
   --radius: 14px; --radius-sm: 10px;
   --shadow: 0 1px 2px rgba(0,0,0,.05), 0 18px 32px -18px rgba(0,0,0,.3); --ring: 0 0 0 3px rgba(0,0,0,.15);
@@ -732,9 +729,9 @@ html, body { font-family: var(--font); }
 
 /* ---------- 10 赛博霓虹 · Cyber Neon ---------- */
 [data-theme="neon"] {
-  --bg: #05060a; --bg-2: #0b0e16; --panel: #0b0e16; --panel-2: #0e1220;
+  --bg: #05060a; --panel: #0b0e16; --panel-2: #0e1220;
   --paper: #0b0e16; --line: rgba(0,240,255,.28); --line-strong: rgba(0,240,255,.55);
-  --text: #e8f6ff; --muted: #9fb4c6; --muted-2: #5f7185; --white: #fff;
+  --text: #e8f6ff; --muted: #9fb4c6; --muted-2: #5f7185;
   --amber: #00f0ff; --amber-bright: #7dffff; --sage: #5cffb0; --rust: #ff2fb9; --teal: #7b5cff;
   --radius: 0; --radius-sm: 0;
   --shadow: 0 0 0 1px rgba(0,240,255,.18), 0 0 44px -14px rgba(0,240,255,.35);

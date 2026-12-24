@@ -22,7 +22,7 @@ if errorlevel 1 (
 if not exist node_modules (
   echo.
   echo   首次运行：正在安装依赖（只需一次，请稍候）...
-  call npm install
+  call npm install --omit=dev
   if errorlevel 1 (
     echo.
     echo   [X] 依赖安装失败。请检查网络后重试；若反复失败，

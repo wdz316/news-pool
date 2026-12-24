@@ -28,17 +28,22 @@ async function waitFor(fn, label, timeoutMs = 10000) {
   let last;
   for (;;) {
     try { const v = await fn(); if (v) return v; } catch (e) { last = e; }
-    if (Date.now() > end) throw new Error('等待超时：' + label + (last ? '（' + last.message + '）' : ''));
+    if (Date.now() > end) throw new Error('等待超时：' + label + (last ? '（' + last.message + (last.cause ? '：' + last.cause.message : '') + '）' : ''));
     await sleep(40);
   }
 }
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const s = net.createServer();
-    s.on('error', reject);
-    s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
-  });
+/** 不用系统分配的端口：有的机器会分到 10080 等被 fetch / 浏览器禁用的端口（最大为 10080） */
+async function freePort() {
+  for (;;) {
+    const port = 20000 + Math.floor(Math.random() * 40000);
+    const free = await new Promise((resolve) => {
+      const s = net.createServer();
+      s.on('error', () => resolve(false));
+      s.listen(port, '127.0.0.1', () => s.close(() => resolve(true)));
+    });
+    if (free) return port;
+  }
 }
 
 /** 启动真实服务；同一个对象可以 stop() 后再 start()，端口和数据目录不变 */
