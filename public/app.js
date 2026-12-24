@@ -707,14 +707,14 @@ function buildDayText(date) {
   const items = state.items.filter((x) => x.planned_date === date);
   const lines = [fmtDate(date) + '（' + date + '）共 ' + items.length + ' 条', ''];
   const sorted = items.slice().sort((a, b) =>
-    a.added_by_name.localeCompare(b.added_by_name, 'zh') || String(a.created_at).localeCompare(String(b.created_at)));
+    a.added_by_name.localeCompare(b.added_by_name, 'zh') || a.added_by.localeCompare(b.added_by) || String(a.created_at).localeCompare(String(b.created_at)));
   const byPerson = new Map();
   for (const it of sorted) {
-    if (!byPerson.has(it.added_by_name)) byPerson.set(it.added_by_name, []);
-    byPerson.get(it.added_by_name).push(it);
+    if (!byPerson.has(it.added_by)) byPerson.set(it.added_by, []);
+    byPerson.get(it.added_by).push(it);
   }
-  for (const [person, arr] of byPerson) {
-    lines.push('【' + person + '】');
+  for (const arr of byPerson.values()) {
+    lines.push('【' + arr[0].added_by_name + '】');
     for (const it of arr) {
       const mark = it.status === 'done' ? '✔' : it.status === 'skipped' ? '✖' : '☐';
       lines.push('  ' + mark + ' ' + (it.title || '(无标题)') + (it.flagged ? '  ★重点' : ''));

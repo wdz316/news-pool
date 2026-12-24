@@ -124,6 +124,11 @@ const cases = [
     await app.srv.add(alice.token, { title: '同名成员添加的新闻' });
     await b.locator('#toast', { hasText: '添加了与池中重复的新闻' }).waitFor();
     assert(await b.locator('#dup-modal').isHidden());
+    const bob = await app.srv.login('bob');
+    await app.srv.add(bob.token, { title: '乙自己的稿子' });
+    await card(b, '乙自己的稿子').waitFor();
+    await b.click('text=导出当天');
+    assert.strictEqual((await b.inputValue('#export-text')).split('【成员B】').length - 1, 2);
   })],
 
   ['连续两次重复提示都能看到，提交标记的是对应那条', withApp(async (app) => {

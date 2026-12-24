@@ -8,6 +8,7 @@ const fs = require('fs');
 const http = require('http');
 const net = require('net');
 const path = require('path');
+const Database = require('better-sqlite3');
 const { POOL, sleep, waitFor, createServer, runCases } = require('./helpers.cjs');
 const dedup = require('../src/dedup');
 
@@ -101,7 +102,7 @@ const cases = [
     w2.close();
   })],
 
-  ['抓标题期间成员被删除，不再写入条目', (() => withSite((req, res) => {
+  ['抓标题期间成员被删除，不再写入条目', () => withSite((req, res) => {
     setTimeout(() => res.end('<title>慢网站的新闻标题</title>'), 900);
   }, (site) => withServer(async (srv) => {
     const [alice, bob] = await Promise.all([srv.login('alice'), srv.login('bob')]);
@@ -111,9 +112,9 @@ const cases = [
     await srv.req('/members/' + bob.user.id, { method: 'DELETE', token: alice.token });
     assert.strictEqual((await adding).status, 401);
     assert.strictEqual((await srv.req('/items', { token: alice.token })).data.items.length, 0);
-  }, { NEWS_POOL_DISABLE_FETCH: '' })()))],
+  }, { NEWS_POOL_DISABLE_FETCH: '' })())],
 
-  ['核查期间条目被删除：返回 404，不广播空条目；期间改的标题不被覆盖', (() => withSite((req, res) => {
+  ['核查期间条目被删除：返回 404，不广播空条目；期间改的标题不被覆盖', () => withSite((req, res) => {
     setTimeout(() => res.end('<title>网站抓回来的标题</title>'), 900);
   }, (site) => withServer(async (srv) => {
     const { token } = await srv.login('alice');
@@ -130,7 +131,7 @@ const cases = [
     assert.strictEqual(r2.data.item.title, '人工改好的标题');
     assert(!ws.events.some((e) => e.type === 'item_updated' && !e.item), '广播了空条目');
     ws.close();
-  }, { NEWS_POOL_DISABLE_FETCH: '' })()))],
+  }, { NEWS_POOL_DISABLE_FETCH: '' })())],
 
   ['抓标题：GBK 网页不乱码，英文撇号不截断，JSON-LD 转义还原', () => withSite((req, res) => {
     const gbk = Buffer.from([0xd0, 0xc2, 0xce, 0xc5, 0xb1, 0xea, 0xcc, 0xe2]); // “新闻标题”
@@ -154,6 +155,41 @@ const cases = [
     assert.deepStrictEqual((await srv.add(token, { url: base + '1299' })).duplicates, []);
     assert.strictEqual((await srv.add(token, { url: base + '1234?utm_source=x' })).duplicates[0].reason, 'url');
   })],
+
+  ['标题是「链接 + 文字」时按文字处理：照常提示相似，核查不覆盖', () => withSite((req, res) => {
+    res.end('<title>网站抓回来的标题</title>');
+  }, (site) => withServer(async (srv) => {
+    const { token } = await srv.login('alice');
+    const title = 'https://t.co/abc 某地今晨发生六级地震多人受伤';
+    const { item } = await srv.add(token, { title, url: site + '/a' });
+    const { duplicates } = await srv.add(token, { title: title + '送医' });
+    assert.strictEqual(duplicates[0].reason, 'similar');
+    const r = await srv.req('/items/' + item.id + '/verify', { method: 'POST', token });
+    assert.strictEqual(r.data.item.title, title);
+  }, { NEWS_POOL_DISABLE_FETCH: '' })())],
+
+  ['旧数据里没写协议头的链接标题，核查时也能取回真正的标题', withServer(async (srv) => {
+    const { token } = await srv.login('alice');
+    const { item } = await srv.add(token, { title: '占位', url: 'www.example.com/a1' });
+    await srv.stop();
+    const db = new Database(path.join(srv.dataDir, 'pools', 'demo', 'news.db'));
+    db.prepare('UPDATE news_items SET title = ?, url = ? WHERE id = ?').run('www.example.com/a1', 'www.example.com/a-long-enough-story', item.id);
+    db.close();
+    await srv.start();
+    const r = await srv.req('/items/' + item.id + '/verify', { method: 'POST', token });
+    assert.strictEqual(r.data.item.title, 'a long enough story');
+  })],
+
+  ['抓标题期间成员被改名，条目用新名字', () => withSite((req, res) => {
+    setTimeout(() => res.end('<title>慢网站的新闻标题</title>'), 900);
+  }, (site) => withServer(async (srv) => {
+    const [alice, bob] = await Promise.all([srv.login('alice'), srv.login('bob')]);
+    await srv.req('/unlock', { method: 'POST', token: alice.token, body: { password: 'admin888' } });
+    const adding = srv.add(bob.token, { url: site + '/a' });
+    await sleep(200);
+    await srv.req('/members/' + bob.user.id, { method: 'PATCH', token: alice.token, body: { display_name: '小李' } });
+    assert.strictEqual((await adding).item.added_by_name, '小李');
+  }, { NEWS_POOL_DISABLE_FETCH: '' })())],
 
   ['没写 https:// 的网址补全后保存', withServer(async (srv) => {
     const { token } = await srv.login('alice');

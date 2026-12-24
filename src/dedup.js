@@ -119,9 +119,14 @@ function verifyMentionsUrl(json, urlNorm) {
   return false;
 }
 
-/** 标题其实是链接（没抓到标题时的兜底）：同一网站的链接彼此很像，不能拿来比相似度 */
+/** 标题整个就是一个链接（没抓到标题时的兜底）；「链接 + 文字」仍算正常标题 */
 function isUrlTitle(title) {
-  return /^https?:\/\//i.test(String(title || '').trim());
+  return /^(?:https?:\/\/|www\.|[a-z0-9.-]+\.[a-z]{2,}[/?#])\S*$/i.test(String(title || '').trim());
+}
+
+/** 粘贴的网址常常没写协议头，补全后才能抓标题、才能点开；不是网址的原样返回 */
+function completeUrl(url) {
+  return !/^https?:\/\//i.test(url) && normalizeUrl(url) ? 'https://' + url : url;
 }
 
 /** 在池内查找重复项。 */
@@ -144,7 +149,7 @@ function findDuplicates(db, opts) {
       best = { reason: 'verify', score: 1 };
     } else if (titleNorm && row.title_norm && row.title_norm === titleNorm) {
       best = { reason: 'title', score: 1 };
-    } else if (!isUrlTitle(opts.title) && !isUrlTitle(row.title)) {
+    } else if (/* 同一网站的链接彼此很像，不能比相似度 */ !isUrlTitle(opts.title) && !isUrlTitle(row.title)) {
       const score = similarity(opts.title || '', row.title);
       if (score >= SIMILAR_THRESHOLD) best = { reason: 'similar', score };
     }
@@ -328,6 +333,8 @@ module.exports = {
   findDuplicates,
   decodeHtmlEntities,
   isJunkTitle,
+  isUrlTitle,
+  completeUrl,
   titleFromUrl,
   fetchTitle,
   hostOf,

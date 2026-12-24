@@ -294,12 +294,9 @@ async function handleApi(req, res, pathname) {
 
     if (method === 'POST' && rest.length === 0) {
       const body = await readJson(req);
-      let url = typeof body.url === 'string' ? body.url.trim() : '';
+      const url = typeof body.url === 'string' ? dedup.completeUrl(body.url.trim()) : '';
       let title = typeof body.title === 'string' ? body.title.trim() : '';
       const note = typeof body.note === 'string' && body.note.trim() ? body.note.trim() : null;
-
-      // 粘贴的网址常常没写协议头，补全后才能抓标题、才能点开
-      if (url && !/^https?:\/\//i.test(url) && dedup.normalizeUrl(url)) url = 'https://' + url;
 
       if (!url && !title && !note) {
         return respond(res, 400, { error: '请提供链接或标题' });
@@ -309,9 +306,10 @@ async function handleApi(req, res, pathname) {
       if (!title && url) {
         const t = await deriveTitle(url);
         if (t) title = t;
-        // 抓标题可能要好几秒，期间账号可能已退出或被删除
-        if (!auth()) return respond(res, 401, { error: '未登录或登录已失效' });
       }
+      // 抓标题可能要好几秒，期间账号可能已退出、被删除或改名，要用最新的
+      const now = auth();
+      if (!now) return respond(res, 401, { error: '未登录或登录已失效' });
       if (!title && url) title = url; // 最终兜底
 
       const urlNorm = url ? dedup.normalizeUrl(url) : null;
@@ -327,8 +325,8 @@ async function handleApi(req, res, pathname) {
         source: dedup.hostOf(url) || null,
         note,
         planned_date: typeof body.planned_date === 'string' && body.planned_date ? body.planned_date : dbm.todayLocal(),
-        added_by: ctx.user.id,
-        added_by_name: ctx.user.display_name
+        added_by: now.user.id,
+        added_by_name: now.user.display_name
       });
 
       const item = dbm.itemRowToJson(row);
@@ -345,8 +343,9 @@ async function handleApi(req, res, pathname) {
       // 标题若仍是链接（例如 X 链接，正文没抓到），先尝试重新取回正文再核查
       let title = String(row.title || '').trim();
       let retitled = false;
-      if (row.url && (!title || /^https?:\/\//i.test(title))) {
-        const t = await deriveTitle(row.url);
+      if (row.url && (!title || dedup.isUrlTitle(title))) {
+        const t = await deriveTitle(dedup.completeUrl(row.url));
+        if (!auth()) return respond(res, 401, { error: '未登录或登录已失效' });
         if (t) {
           // 抓取期间别人可能已改好标题，只在标题没变时才写入
           retitled = db.prepare('UPDATE news_items SET title = ?, title_norm = ?, updated_at = ? WHERE id = ? AND title = ?')
@@ -363,6 +362,7 @@ async function handleApi(req, res, pathname) {
       }
 
       const r = await search.webSearch(q);
+      if (!auth()) return respond(res, 401, { error: '未登录或登录已失效' });
       const verify = { at: dbm.nowIso(), query: r.query, engine: r.engine, results: r.results, error: r.error || null };
       // 搜索期间条目可能已被删除
       if (!dbm.setItemVerify(db, id, verify)) return respond(res, 404, { error: '条目不存在' });
