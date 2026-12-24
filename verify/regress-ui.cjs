@@ -212,6 +212,22 @@ const cases = [
     assert.strictEqual(await a.locator('.item').count(), 0);
   })],
 
+  ['清空的响应晚到时，清空之后新加的条目不会消失', withApp(async (app) => {
+    const [a, bob] = [await app.login('alice'), await app.srv.login('bob')];
+    await addTitle(a, '清空之前的条目内容');
+    await unlock(a);
+    await a.route(API + '/items', async (r) => {
+      if (r.request().method() !== 'DELETE') return r.continue();
+      const res = await r.fetch(); await sleep(900); return r.fulfill({ response: res });
+    });
+    a.once('dialog', (d) => d.accept());
+    await a.click('#btn-clear-items');
+    await a.locator('.empty').waitFor({ state: 'attached' });
+    await app.srv.add(bob.token, { title: '清空之后新加的消息' });
+    await a.locator('#toast', { hasText: '已清空本池记录' }).waitFor();
+    assert.strictEqual(await card(a, '清空之后新加的消息').count(), 1);
+  })],
+
   ['以 # 开头的话题文字可以拖入', withApp(async (app) => {
     const p = await app.login('alice');
     await drop(p, { 'text/plain': '#突发# 某地发生重大事件' });

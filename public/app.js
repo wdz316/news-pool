@@ -22,6 +22,9 @@ const state = {
   ws: null,
   reconnectTimer: null,
   reconnectDelay: 1000,
+  awaitingPong: false,  // 上一次心跳还没收到任何回应
+  liveVersion: 0,       // 条目每变一次 +1，用来识别「请求期间已有更新」的旧列表
+  today: '',            // 页面当前认为的「今天」，用于过零点时更新默认日期
   theme: 'classic'      // 外观主题 key（见 THEMES）；只存本机 localStorage('np_theme')
 };
 
@@ -44,6 +47,8 @@ const THEMES = [
 ];
 const verifying = new Set(); // 正在核查的条目 id（用于按钮/面板的加载态）
 const expandedVerify = new Set(); // 已展开核查明细的条目 id（默认收起）
+const removedIds = new Set(); // 已删除的条目 id，防止晚到的响应让它重新出现
+const adding = new Set(); // 正在提交的内容，防止连按重复添加
 
 // ---------------- 权限 / 筛选 ----------------
 
@@ -85,12 +90,21 @@ function isUrlText(s) {
   return /^[a-z0-9.-]+\.[a-z]{2,}(?:[/?#]|$)/i.test(t);
 }
 
-function firstLine(t) {
-  return String(t || '')
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter((s) => s && !s.startsWith('#'))[0] || '';
+/** 可以放心点开的网页地址；不是网址时返回空（避免 javascript: 之类的内容变成链接） */
+function webUrl(s) {
+  const t = String(s || '').trim();
+  if (!isUrlText(t)) return '';
+  return /^https?:\/\//i.test(t) ? t : 'https://' + t;
 }
+
+function lines(t) {
+  return String(t || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+}
+
+function firstLine(t) { return lines(t)[0] || ''; }
+
+/** text/uri-list 格式里 # 开头的行是注释；普通文字里则可能是话题，不能跳过 */
+function firstUri(t) { return lines(t).find((s) => !s.startsWith('#')) || ''; }
 
 function unescapeAttr(s) {
   return String(s || '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
@@ -135,10 +149,13 @@ function linkifyInto(container, text) {
 
 // ---------------- HTTP ----------------
 
+function httpError(message, status) { return Object.assign(new Error(message), { status }); }
+
 async function api(path, method = 'GET', body) {
+  const token = state.token;
   const headers = {};
   if (body !== undefined) headers['content-type'] = 'application/json';
-  if (state.token) headers['authorization'] = 'Bearer ' + state.token;
+  if (token) headers['authorization'] = 'Bearer ' + token;
 
   let res;
   try {
@@ -154,11 +171,13 @@ async function api(path, method = 'GET', body) {
   let data = null;
   try { data = await res.json(); } catch { /* 非 JSON */ }
 
-  if (res.status === 401 && state.user) {
+  if (res.status === 401 && path === '/unlock' && state.user) {
+    await api('/me'); // 可能只是管理密码输错；登录真的失效时这里会退出并抛错
+  } else if (res.status === 401 && state.user && token === state.token) {
     doLogout();
-    throw new Error('登录已失效，请重新登录');
+    throw httpError('登录已失效，请重新登录', 401);
   }
-  if (!res.ok) throw new Error((data && data.error) || ('请求失败（' + res.status + '）'));
+  if (!res.ok) throw httpError((data && data.error) || ('请求失败（' + res.status + '）'), res.status);
   return data;
 }
 
@@ -193,16 +212,27 @@ async function loadConfig() {
 async function doLogin(username, password) {
   const data = await api('/login', 'POST', { username, password });
   state.token = data.token;
-  state.user = data.user;
   localStorage.setItem('np_token', data.token);
-  localStorage.setItem('np_user', JSON.stringify(data.user));
+  setUser(data.user);
   enterApp();
+}
+
+function setUser(user) {
+  state.user = user;
+  localStorage.setItem('np_user', JSON.stringify(user));
+  $('me').textContent = '👤 ' + user.display_name;
+}
+
+/** 应用 /me 的返回：当前用户 + 界面名称 */
+function applyMe(d) {
+  setUser(d.user);
+  setBrand(d.brand);
+  if (d.pool) setPoolName(d.pool.name);
 }
 
 function enterApp() {
   $('login-view').classList.add('hidden');
   $('app-view').classList.remove('hidden');
-  $('me').textContent = '👤 ' + (state.user ? state.user.display_name : '');
   setBrand(state.brand);
   setPoolName(state.poolName);
   connectWS();
@@ -219,26 +249,41 @@ function doLogout() {
   state.items = [];
   state.members = [];
   state.unlocked = false;
+  state.online = [];
+  state.reconnectDelay = 1000;
   verifying.clear();
   expandedVerify.clear();
+  removedIds.clear();
+  adding.clear();
+  dupQueue.length = 0;
   localStorage.removeItem('np_token');
   localStorage.removeItem('np_user');
-  if (state.ws) { try { state.ws.close(); } catch { /* ignore */ } state.ws = null; }
+  dropWS();
   if (state.reconnectTimer) { clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
   $('app-view').classList.add('hidden');
   $('login-view').classList.remove('hidden');
   $('login-password').value = '';
+  // 登录失效时可能正开着弹窗，不能留在登录页上
+  for (const m of document.querySelectorAll('.modal')) m.classList.add('hidden');
+  render();
 }
 
+/** 重新拉取条目和成员；失败时提示，不抛错 */
 async function refresh() {
-  const d = await api('/items');
-  state.items = d.items || [];
-  render();
+  const token = state.token;
+  const version = state.liveVersion;
   try {
-    const m = await api('/members');
+    const [d, m] = await Promise.all([api('/items'), api('/members')]);
+    if (token !== state.token) return;
     state.members = m.members || [];
-  } catch { /* 忽略 */ }
-  renderOnline();
+    // 等待期间已收到实时更新的话，这份列表是旧的，不能用来覆盖
+    if (version === state.liveVersion) {
+      state.items = d.items || [];
+      render();
+    }
+  } catch (e) {
+    toast('❌ ' + e.message);
+  }
 }
 
 // ---------------- WebSocket ----------------
@@ -249,22 +294,56 @@ function setConn(kind) {
   $('conn-text').textContent = kind === 'online' ? '已连接' : kind === 'connecting' ? '连接中' : '已断开';
 }
 
+/** 放弃当前连接；之后它再触发的事件都会被忽略 */
+function dropWS() {
+  const ws = state.ws;
+  state.ws = null;
+  if (ws) ws.close();
+}
+
 function connectWS() {
-  if (state.ws) { try { state.ws.close(); } catch { /* ignore */ } }
+  dropWS();
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const url = proto + '//' + location.host + '/ws/pool/' + POOL + '?token=' + encodeURIComponent(state.token);
   const ws = new WebSocket(url);
   state.ws = ws;
+  state.awaitingPong = false;
   setConn('connecting');
 
-  ws.onopen = () => { state.reconnectDelay = 1000; setConn('online'); };
+  ws.onopen = () => {
+    if (state.ws !== ws) return;
+    state.reconnectDelay = 1000;
+    setConn('online');
+  };
   ws.onmessage = (ev) => {
+    if (state.ws !== ws) return;
+    state.awaitingPong = false;
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
     handleWs(msg);
   };
-  ws.onclose = () => { setConn('offline'); scheduleReconnect(); };
-  ws.onerror = () => { try { ws.close(); } catch { /* ignore */ } };
+  ws.onclose = () => { if (state.ws === ws) connectionLost(); }; // 出错后浏览器也会触发 close
+}
+
+function connectionLost() {
+  dropWS();
+  setConn('offline');
+  scheduleReconnect();
+}
+
+/** 重连前先确认登录仍有效，顺便补上断线期间改过的名称和成员 */
+async function reconnect() {
+  const token = state.token;
+  try {
+    const me = await api('/me');
+    if (token !== state.token) return;
+    applyMe(me);
+    connectWS();
+    refresh();
+  } catch (e) {
+    if (e.status === 401) toast('❌ ' + e.message);
+    else scheduleReconnect();
+  }
 }
 
 function scheduleReconnect() {
@@ -272,7 +351,7 @@ function scheduleReconnect() {
   if (state.reconnectTimer) return;
   state.reconnectTimer = setTimeout(() => {
     state.reconnectTimer = null;
-    if (state.token) connectWS();
+    if (state.token) reconnect();
   }, state.reconnectDelay);
   state.reconnectDelay = Math.min(state.reconnectDelay * 1.6, 10000);
 }
@@ -280,6 +359,7 @@ function scheduleReconnect() {
 function handleWs(msg) {
   switch (msg.type) {
     case 'snapshot':
+      state.liveVersion++;
       state.items = msg.items || [];
       render();
       break;
@@ -287,7 +367,8 @@ function handleWs(msg) {
       upsert(msg.item);
       render();
       if (msg.duplicates && msg.duplicates.length && msg.item.added_by !== (state.user && state.user.id)) {
-        const mine = msg.duplicates.some((d) => d.added_by_name === (state.user && state.user.display_name));
+        // 按条目归属判断，不能比显示名：可能有同名成员
+        const mine = msg.duplicates.some((d) => state.items.some((x) => x.id === d.id && isMine(x)));
         if (mine) showDup(msg.duplicates, '⚠️ 别人加了和你重复的新闻', msg.item.id);
         else toast('「' + msg.item.added_by_name + '」添加了与池中重复的新闻');
       }
@@ -298,19 +379,19 @@ function handleWs(msg) {
       render();
       break;
     case 'item_deleted':
-      state.items = state.items.filter((x) => x.id !== msg.id);
-      render();
+      removeItems([msg.id]);
       break;
     case 'items_cleared':
-      state.items = [];
-      render();
+      removeItems(state.items.map((x) => x.id));
       toast('🗑 池已被清空');
       break;
-    case 'members_changed':
+    case 'members_changed': {
       state.members = msg.members || [];
+      const me = state.members.find((m) => state.user && m.id === state.user.id);
+      if (me) setUser(me);
       if (state.unlocked) renderMembers();
-      renderOnline();
       break;
+    }
     case 'pool_changed':
       if (msg.brand) setBrand(msg.brand);
       if (msg.pool) setPoolName(msg.pool.name);
@@ -327,19 +408,46 @@ function handleWs(msg) {
   }
 }
 
-// 心跳（保活 + 检测断线）
+// 心跳（保活 + 检测断线）：上一次心跳到现在没收到任何消息，说明连接已经失效
 setInterval(() => {
-  if (state.ws && state.ws.readyState === 1) {
-    try { state.ws.send(JSON.stringify({ type: 'ping' })); } catch { /* ignore */ }
-  }
+  rollToday();
+  if (!state.ws || state.ws.readyState !== 1) return;
+  if (state.awaitingPong) return connectionLost();
+  state.awaitingPong = true;
+  state.ws.send(JSON.stringify({ type: 'ping' }));
 }, 25000);
+
+/** 页面开过零点：默认播出日期跟到新的一天（手动选过别的日期则不动） */
+function rollToday() {
+  const t = todayStr();
+  if (t === state.today) return;
+  if ($('add-date').value === state.today) $('add-date').value = t;
+  state.today = t;
+  if (state.user) render(); // 「今天 / 明天」的标签也要更新
+}
 
 // ---------------- 数据操作 ----------------
 
 function upsert(item) {
+  state.liveVersion++;
   const i = state.items.findIndex((x) => x.id === item.id);
   if (i >= 0) state.items[i] = item;
   else state.items.push(item);
+}
+
+/** 应用自己请求的响应：实时推送可能先到，不能用旧内容覆盖，也不能让已删除的条目复活 */
+function applyResponse(item) {
+  if (removedIds.has(item.id)) return;
+  const cur = state.items.find((x) => x.id === item.id);
+  if (cur && cur.updated_at > item.updated_at) return;
+  upsert(item);
+}
+
+function removeItems(ids) {
+  state.liveVersion++;
+  for (const id of ids) removedIds.add(id);
+  state.items = state.items.filter((x) => !removedIds.has(x.id));
+  render();
 }
 
 function todayStr() {
@@ -354,6 +462,10 @@ async function addItem() {
   const note = $('add-note').value.trim();
   const planned = $('add-date').value || undefined;
   if (!url && !title) { toast('请输入链接或标题'); return; }
+  // 抓标题可能要几秒，期间连按回车不应重复添加
+  const key = JSON.stringify([url, title, note, planned]);
+  if (adding.has(key)) return;
+  adding.add(key);
 
   try {
     const data = await api('/items', 'POST', {
@@ -362,11 +474,12 @@ async function addItem() {
       note: note || undefined,
       planned_date: planned
     });
-    upsert(data.item);
+    applyResponse(data.item);
     render();
-    $('add-url').value = '';
-    $('add-title').value = '';
-    $('add-note').value = '';
+    // 只清掉已提交的内容，保留等待期间新输入的
+    for (const [id, sent] of [['add-url', url], ['add-title', title], ['add-note', note]]) {
+      if ($(id).value.trim() === sent) $(id).value = '';
+    }
     if (data.duplicates && data.duplicates.length) {
       showDup(data.duplicates, '⚠️ 你添加的新闻与池中已有重复', data.item.id);
     } else {
@@ -376,6 +489,8 @@ async function addItem() {
     if (shouldAutoVerify(data.item)) verifyItem(data.item);
   } catch (e) {
     toast('❌ ' + e.message);
+  } finally {
+    adding.delete(key);
   }
 }
 
@@ -394,7 +509,9 @@ function toggleVerify(it) {
 // 核查：联网搜索其他来源的同题报道，帮助判断真伪
 async function verifyItem(it, expand) {
   const q = (it.title || '').trim();
-  if (!q || isUrlText(q)) {
+  if (verifying.has(it.id)) return;
+  // 标题只是链接时，有原始链接就交给服务器重新取正文
+  if (!it.url && (!q || isUrlText(q))) {
     toast('这条没有可核查的文字内容，先点「改标题」写上消息内容，再核查');
     return;
   }
@@ -402,7 +519,7 @@ async function verifyItem(it, expand) {
   render();
   try {
     const data = await api('/items/' + it.id + '/verify', 'POST');
-    upsert(data.item);
+    applyResponse(data.item);
     if (expand) expandedVerify.add(it.id);
     render();
     if (data.retitled) toast('已自动取回正文并更新标题');
@@ -419,7 +536,7 @@ async function verifyItem(it, expand) {
 async function setStatus(item, status) {
   try {
     const data = await api('/items/' + item.id, 'PATCH', { status });
-    upsert(data.item);
+    applyResponse(data.item);
     render();
   } catch (e) {
     toast('❌ ' + e.message);
@@ -432,7 +549,7 @@ async function editTitle(item) {
   if (!v) { toast('标题不能为空'); return; }
   try {
     const data = await api('/items/' + item.id, 'PATCH', { title: v });
-    upsert(data.item);
+    applyResponse(data.item);
     render();
     toast('✅ 标题已更新');
   } catch (e) {
@@ -445,8 +562,7 @@ async function deleteItem(item) {
   if (!confirm('确定删除这条新闻？此操作不可撤销。')) return;
   try {
     await api('/items/' + item.id, 'DELETE');
-    state.items = state.items.filter((x) => x.id !== item.id);
-    render();
+    removeItems([item.id]);
     toast('🗑 已删除');
   } catch (e) {
     toast('❌ ' + e.message);
@@ -458,7 +574,7 @@ async function deleteItem(item) {
 async function toggleFlag(it) {
   try {
     const data = await api('/items/' + it.id, 'PATCH', { flagged: !it.flagged });
-    upsert(data.item);
+    applyResponse(data.item);
     render();
     toast(data.item.flagged ? '★ 已标为重点关注' : '已取消重点关注');
   } catch (e) {
@@ -480,8 +596,9 @@ async function copyText(text, okMsg) {
       ta.style.opacity = '0';
       document.body.appendChild(ta);
       ta.select();
-      document.execCommand('copy');
+      const ok = document.execCommand('copy');
       ta.remove();
+      if (!ok) throw new Error('copy failed');
     }
     toast(okMsg || '已复制');
     return true;
@@ -517,7 +634,7 @@ async function saveNote() {
   $('note-save').disabled = true;
   try {
     const d = await api('/items/' + ctx.id, 'PATCH', { note });
-    upsert(d.item);
+    applyResponse(d.item);
     $('note-modal').classList.add('hidden');
     state.noteCtx = null;
     render();
@@ -566,20 +683,20 @@ async function confirmMove() {
       const targets = bulkTargets(ctx.date);
       for (const it of targets) {
         const d = await api('/items/' + it.id, 'PATCH', { planned_date: date });
-        upsert(d.item);
+        applyResponse(d.item);
       }
       toast('已移动 ' + targets.length + ' 条到 ' + date);
     } else {
       const d = await api('/items/' + ctx.item.id, 'PATCH', { planned_date: date });
-      upsert(d.item);
+      applyResponse(d.item);
       toast('已移动到 ' + date);
     }
     $('move-modal').classList.add('hidden');
     state.moveCtx = null;
-    render();
   } catch (e) {
     $('move-error').textContent = e.message;
   } finally {
+    render(); // 批量移动中途失败时，已移动的也要显示出来
     $('move-confirm').disabled = false;
   }
 }
@@ -752,6 +869,7 @@ function statusLabel(s) { return STATUS_LABEL[s] || s; }
 function render() {
   updateFilterTabs();
   const list = $('list');
+  const openCard = list.querySelector('.item.menu-open');
   list.innerHTML = '';
 
   const items = state.items.filter((it) => matchesFilter(it, state.filter));
@@ -802,20 +920,22 @@ function render() {
     // 按添加人分组（组内再按时间）
     const byPerson = new Map();
     const sorted = groups.get(date).slice().sort((a, b) => {
-      if (a.added_by_name !== b.added_by_name) return a.added_by_name.localeCompare(b.added_by_name, 'zh');
-      return a.created_at.localeCompare(b.created_at);
+      return a.added_by_name.localeCompare(b.added_by_name, 'zh') ||
+        a.added_by.localeCompare(b.added_by) || // 同名的不同成员分开显示
+        a.created_at.localeCompare(b.created_at);
     });
     for (const it of sorted) {
-      if (!byPerson.has(it.added_by_name)) byPerson.set(it.added_by_name, []);
-      byPerson.get(it.added_by_name).push(it);
+      if (!byPerson.has(it.added_by)) byPerson.set(it.added_by, []);
+      byPerson.get(it.added_by).push(it);
     }
 
-    for (const [person, arr] of byPerson) {
+    for (const arr of byPerson.values()) {
+      const person = arr[0].added_by_name;
       const pg = document.createElement('div');
       pg.className = 'person-group';
       const ph = document.createElement('div');
       ph.className = 'person-head';
-      ph.textContent = (person === (state.user && state.user.display_name) ? '我（' + person + '）' : person) + ' · ' + arr.length;
+      ph.textContent = (isMine(arr[0]) ? '我（' + person + '）' : person) + ' · ' + arr.length;
       pg.appendChild(ph);
       for (const it of arr) pg.appendChild(renderItem(it));
       sec.appendChild(pg);
@@ -823,6 +943,10 @@ function render() {
 
     list.appendChild(sec);
   }
+
+  // 别人的操作会触发重画，自己正打开的「⋯」菜单要保持打开
+  const again = openCard && list.querySelector('.item[data-id="' + openCard.dataset.id + '"] button.more');
+  if (again) again.click();
 }
 
 function actionBtn(label, cls, onClick) {
@@ -845,7 +969,7 @@ function statusToggle(it) {
     : it.status === 'done' ? '点击改回待播'
     : '点击恢复待播';
   b.setAttribute('aria-label', b.title);
-  b.addEventListener('click', (e) => { e.stopPropagation(); setStatus(it, next); });
+  b.addEventListener('click', (e) => { e.stopPropagation(); closeMenu(); setStatus(it, next); });
   return b;
 }
 
@@ -926,6 +1050,7 @@ function buildItemMenu(it) {
 function renderItem(it) {
   const el = document.createElement('div');
   el.className = 'item status-' + it.status;
+  el.dataset.id = it.id;
 
   const main = document.createElement('div');
   main.className = 'item-main';
@@ -957,10 +1082,11 @@ function renderItem(it) {
     s.textContent = it.source;
     meta.appendChild(s);
   }
-  if (it.url) {
+  const href = webUrl(it.url);
+  if (href) {
     const a = document.createElement('a');
     a.className = 'item-link';
-    a.href = it.url;
+    a.href = href;
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
     a.textContent = '打开链接 ↗';
@@ -1060,13 +1186,21 @@ function renderOnline() {
 // ---------------- 重复警告 ----------------
 
 let dupItemId = null;
+const dupQueue = []; // 弹窗开着时又来的重复提示，关掉当前这条后依次显示
+
+function closeDup() {
+  $('dup-modal').classList.add('hidden');
+  let next;
+  do { next = dupQueue.shift(); } while (next && removedIds.has(next[2]));
+  if (next) showDup(...next);
+}
 
 async function submitDup() {
-  $('dup-modal').classList.add('hidden');
-  if (!dupItemId) return;
+  const id = dupItemId;
+  closeDup();
   try {
-    const data = await api('/items/' + dupItemId, 'PATCH', { flagged: true });
-    upsert(data.item);
+    const data = await api('/items/' + id, 'PATCH', { flagged: true });
+    applyResponse(data.item);
     render();
     toast('✅ 已标为重点关注，其他成员会收到提醒');
   } catch (e) {
@@ -1075,8 +1209,10 @@ async function submitDup() {
 }
 
 function showDup(duplicates, heading, itemId) {
-  dupItemId = itemId || null;
-  $('dup-heading').textContent = heading || '⚠️ 发现疑似重复';
+  if (!state.user) return; // 等待响应期间已退出登录
+  if (!$('dup-modal').classList.contains('hidden')) { dupQueue.push([duplicates, heading, itemId]); return; }
+  dupItemId = itemId;
+  $('dup-heading').textContent = heading;
   const ul = $('dup-list');
   ul.innerHTML = '';
   for (const d of duplicates) {
@@ -1140,6 +1276,7 @@ function openMembers() {
   if (state.unlocked) {
     $('unlock-box').classList.add('hidden');
     $('members-box').classList.remove('hidden');
+    fillPoolInputs();
     renderMembers();
   } else {
     $('unlock-box').classList.remove('hidden');
@@ -1157,6 +1294,7 @@ async function unlock() {
     state.unlocked = true;
     $('unlock-box').classList.add('hidden');
     $('members-box').classList.remove('hidden');
+    fillPoolInputs();
     await refresh();
     renderMembers();
   } catch (e) {
@@ -1164,12 +1302,13 @@ async function unlock() {
   }
 }
 
-function renderMembers() {
-  const input = $('pool-name-input');
-  if (input) input.value = state.poolName || '';
-  const brandInput = $('brand-input');
-  if (brandInput) brandInput.value = state.brand || '';
+/** 只在打开面板时填入：成员变动会重画列表，不能冲掉正在输入的名称 */
+function fillPoolInputs() {
+  $('brand-input').value = state.brand;
+  $('pool-name-input').value = state.poolName;
+}
 
+function renderMembers() {
   const ul = $('member-list');
   ul.innerHTML = '';
   for (const m of state.members) {
@@ -1212,10 +1351,7 @@ async function renameMember(m) {
   if (!v) { $('member-error').textContent = '显示名不能为空'; return; }
   try {
     await api('/members/' + m.id, 'PATCH', { display_name: v });
-    if (m.id === (state.user && state.user.id)) {
-      state.user.display_name = v;
-      $('me').textContent = '👤 ' + v;
-    }
+    if (state.user && m.id === state.user.id) setUser({ ...state.user, display_name: v });
     await refresh();
     renderMembers();
     toast('✅ 已改名');
@@ -1275,10 +1411,10 @@ async function removeMember(id) {
 
 async function clearAllItems() {
   if (!confirm('确定清空本池的所有新闻记录？此操作不可撤销。')) return;
+  const ids = state.items.map((x) => x.id); // 请求期间别人新加的不算在内
   try {
     await api('/items', 'DELETE');
-    state.items = [];
-    render();
+    removeItems(ids);
     toast('🗑 已清空本池记录');
   } catch (e) {
     toast('❌ ' + e.message);
@@ -1332,7 +1468,7 @@ function setupDragDrop() {
     const dt = e.dataTransfer;
     if (!dt) return;
     // 兼容多种拖拽来源：浏览器链接 / 社交 App（多为 html 或 moz-url）/ 纯文本
-    let text = firstLine(dt.getData('text/uri-list'));
+    let text = firstUri(dt.getData('text/uri-list'));
     if (!text) text = firstLine(dt.getData('text/plain'));
     if (!text) text = urlFromHtml(dt.getData('text/html'));
     if (!text) text = firstLine(dt.getData('text/x-moz-url'));
@@ -1403,16 +1539,22 @@ function openTheme() {
 }
 
 function init() {
-  $('add-date').value = todayStr();
+  state.today = todayStr();
+  $('add-date').value = state.today;
   setupDragDrop();
+  let loggingIn = false;
 
   $('login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (loggingIn) return;
+    loggingIn = true;
     $('login-error').textContent = '';
     try {
       await doLogin($('login-username').value.trim(), $('login-password').value);
     } catch (err) {
       $('login-error').textContent = err.message;
+    } finally {
+      loggingIn = false;
     }
   });
 
@@ -1421,7 +1563,7 @@ function init() {
   $('add-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addItem(); } });
   $('add-title').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addItem(); } });
 
-  $('dup-ignore').addEventListener('click', () => $('dup-modal').classList.add('hidden'));
+  $('dup-ignore').addEventListener('click', closeDup);
   $('dup-submit').addEventListener('click', submitDup);
   $('btn-members').addEventListener('click', openMembers);
   $('members-close').addEventListener('click', () => $('members-modal').classList.add('hidden'));
@@ -1477,8 +1619,11 @@ function init() {
     state.token = token;
     try { state.user = JSON.parse(localStorage.getItem('np_user') || 'null'); } catch { state.user = null; }
     api('/me')
-      .then((d) => { state.user = d.user; if (d.brand) setBrand(d.brand); if (d.pool) setPoolName(d.pool.name); enterApp(); })
-      .catch(() => doLogout());
+      .then((d) => { applyMe(d); enterApp(); })
+      .catch((e) => {
+        // 只有登录真的失效才退出；服务临时出错时保留登录，进去后会自动重连
+        if (e.status !== 401 && state.user) { setUser(state.user); enterApp(); } else if (state.token) doLogout();
+      });
   }
 }
 
